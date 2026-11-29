@@ -117,7 +117,7 @@ class GameInstanceManager:
         right = np.asarray(state["right_vector"], dtype=np.float32)
         up = np.asarray(state["up_vector"], dtype=np.float32)
         forward = np.asarray(state["forward_vector"], dtype=np.float32)
-        return np.column_stack((right, forward, up)).astype(np.float32)
+        return np.column_stack((right, up, forward)).astype(np.float32)
 
     def _reset_to_zone(self, zone_centers, zone_idx):
         target_zone, next_zone = zone_centers[zone_idx], zone_centers[zone_idx+1]
@@ -236,7 +236,7 @@ class GameInstanceManager:
                     [
                         previous_action[input_str]
                         for previous_action in previous_actions
-                        for input_str in ["increase_throttle", "increase_brake", "reset_throttle", "reset_brake", "left", "right", "center"]
+                        for input_str in ["increase_throttle", "increase_brake", "left", "right", "center"]
                     ],
                     dtype=np.float32,
                 ),
@@ -457,8 +457,8 @@ class GameInstanceManager:
                 )
                 end_race_stats["instrumentation__grab_floats"] += time.perf_counter_ns() - pc_floats
 
-                # frame = self._blank_frame()
-                frame = self.iface.get_visual_input(vis_type="depth")
+                frame = self._blank_frame()
+                # frame = self.iface.get_visual_input(vis_type="depth")
 
                 # Finished the race (reached final real VCP).
                 if current_zone_idx >= finish_idx:
@@ -513,6 +513,8 @@ class GameInstanceManager:
                     q_value,
                     q_values,
                 ) = exploration_policy(frame, floats)
+                # print("floats", floats)
+                # print("norm floats", (floats - config_copy.float_inputs_mean) / config_copy.float_inputs_std)
                 end_race_stats["instrumentation__exploration_policy"] += time.perf_counter_ns() - pc_policy
 
                 if n_th_action_we_compute == 0:

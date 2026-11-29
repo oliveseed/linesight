@@ -28,7 +28,7 @@ from config_files.user_config import *
 W_downsized = 160
 H_downsized = 120
 
-run_name = "test_crap_29"
+run_name = "test_crap_38"
 # running_speed = 80
 
 tm_engine_step_per_action = 100
@@ -38,7 +38,7 @@ n_zone_centers_in_inputs = 40
 one_every_n_zone_centers_in_inputs = 20
 n_zone_centers_extrapolate_after_end_of_map = 1000
 n_zone_centers_extrapolate_before_start_of_map = 20
-n_prev_actions_in_inputs = 5
+n_prev_actions_in_inputs = 4
 n_contact_material_physics_behavior_types = 4  # See contact_materials.py
 cutoff_rollout_if_race_not_finished_within_duration_ms = 600_000
 cutoff_rollout_if_no_vcp_passed_within_duration_ms = 2_000
@@ -83,10 +83,10 @@ engineered_close_to_vcp_reward_schedule = [
 n_steps = 3
 constant_reward_per_ms = -6 / 5000
 reward_per_m_advanced_along_centerline = 5 / 500
-max_damage_ceiling = 1000
+max_damage_ceiling = 500
 crashed_penalty = -1
 
-float_input_dim = 27 + 3 * n_zone_centers_in_inputs + 4 * n_prev_actions_in_inputs + 4 * n_contact_material_physics_behavior_types + 1
+float_input_dim = 27 + 3 * n_zone_centers_in_inputs + 5 * n_prev_actions_in_inputs + 4 * n_contact_material_physics_behavior_types + 1
 float_hidden_dim = 256
 conv_head_output_dim = 5632
 dense_hidden_dimension = 1024

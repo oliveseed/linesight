@@ -77,7 +77,7 @@ def collector_process_fn(
         )
     # game_instance_manager.update_current_zone_idx(0, zone_centers, np.zeros(3))
 
-    zone_centers = get_vcp_centers_from_file(trajectory_path=base_dir / "maps/nord1.npy", config=config_copy)
+    zone_centers = get_vcp_centers_from_file(trajectory_path=base_dir / "maps/nord2.npy", config=config_copy)
 
     time_since_last_queue_push = time.perf_counter()
     for loop_number in count(1):

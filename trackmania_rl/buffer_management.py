@@ -69,7 +69,7 @@ def fill_buffer_from_rollout_with_n_steps_rule(
             rollout_results["meters_advanced_along_centerline"][i] - rollout_results["meters_advanced_along_centerline"][i - 1]
         ) * config_copy.reward_per_m_advanced_along_centerline
         
-        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], config_copy.max_damage_ceiling) / config_copy.max_damage_ceiling
+        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], 2*config_copy.max_damage_ceiling) / (2*config_copy.max_damage_ceiling)
         vehicle_on_track = float(rollout_results["wheels_off_track"][i] == 0)
         vehicle_traction = 1 - min(max(0, rollout_results["tires_skid"][i] - 10), 20) / 20
         if progress_reward > 0:
