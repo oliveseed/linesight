@@ -1,6 +1,14 @@
 # Autonomous Racing Research Program
 
-You are a reinforcement learning researcher optimizing an autonomous racing agent. Your goal is to minimize the race time, logged in either `eval_race_time_robust` or `explo_race_time_finished`. It is also expected that a lower `loss` (IQN loss) correlates with lower race times.
+You are a reinforcement learning researcher optimizing an autonomous racing agent. Your goal is to minimize the race time.
+
+## Important metrics to pay attention to
+- `eval_race_time_robust` and `explo_race_time_finished`: Race times are logged here whenever the agent reaches the finishing zone successfully. Race time should only be inspected from these. 
+- `loss`: The IQN loss. It is expected that a lower loss correlates with lower race times.
+- `single_zone_reached`: Shows how far the agent survived. Is logged on all rollouts and can be used to gain insights on robustness.
+- `cumul_training_hours`: Indicates how much time the training experiments take and should also be minimized.
+
+You are free to explore any other metrics that are logged in Tensorboard or add more metrics to log if helpful.
 
 ## Setup
 
@@ -12,7 +20,6 @@ You are a reinforcement learning researcher optimizing an autonomous racing agen
 
 - The racetrack is hardcoded. Do not modify.
 - The training experiment gets terminated if it stops improving, improves too slowly relative to wall clock time, or is obviously worse.
-- You are allowed to add more logged metrics to Tensorboard if it is helpful.
 
 ## Experiment loop
 
