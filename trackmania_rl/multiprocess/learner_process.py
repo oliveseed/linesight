@@ -288,7 +288,7 @@ def learner_process_fn(
 
         for param_group in optimizer1.param_groups:
             param_group["lr"] = learning_rate
-            param_group["epsilon"] = config_copy.adam_epsilon
+            param_group["eps"] = config_copy.adam_epsilon
             param_group["betas"] = (config_copy.adam_beta1, config_copy.adam_beta2)
 
         if isinstance(buffer._sampler, PrioritizedSampler):

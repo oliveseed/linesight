@@ -83,7 +83,8 @@ engineered_close_to_vcp_reward_schedule = [
 n_steps = 3
 constant_reward_per_ms = -6 / 5000
 reward_per_m_advanced_along_centerline = 5 / 500
-max_damage_ceiling = 500
+off_track_penalty = 0.05
+damage_tolerance = 500
 crashed_penalty = -1
 
 float_input_dim = 27 + 3 * n_zone_centers_in_inputs + 5 * n_prev_actions_in_inputs + 4 * n_contact_material_physics_behavior_types + 1

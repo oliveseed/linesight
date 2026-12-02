@@ -69,15 +69,19 @@ def fill_buffer_from_rollout_with_n_steps_rule(
             rollout_results["meters_advanced_along_centerline"][i] - rollout_results["meters_advanced_along_centerline"][i - 1]
         ) * config_copy.reward_per_m_advanced_along_centerline
         
-        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], 2*config_copy.max_damage_ceiling) / (2*config_copy.max_damage_ceiling)
+        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], config_copy.damage_tolerance) / (config_copy.damage_tolerance)
         vehicle_on_track = float(rollout_results["wheels_off_track"][i] == 0)
         vehicle_traction = 1 - min(max(0, rollout_results["tires_skid"][i] - 10), 20) / 20
         if progress_reward > 0:
             progress_reward *= vehicle_on_track             # denial of reward if any wheel touching outside of track boundary
             progress_reward *= vehicle_traction             # penalize proportionally to the skid amount exceeding 10, up to 10+20
-            progress_reward *= vehicle_remaining_health     # penalize proportionally to the damage level, up to max_damage_ceiling
+            progress_reward *= vehicle_remaining_health     # penalize proportionally to the damage level, up to damage_tolerance
         reward_into[i] += progress_reward
 
+        n_wheels_off_track = float(rollout_results["wheels_off_track"][i])
+        if n_wheels_off_track > 0:
+            reward_into[i] -= config_copy.off_track_penalty * min(n_wheels_off_track, 4.0) / 4.0
+        
         # if rollout_results["current_zone_idx"][i] >= 41560: # hard coded finish zone idx
         #     reward_into[i] += 10
 
