@@ -107,17 +107,21 @@ class GameInstanceManager:
 
     def _blank_frame(self) -> npt.NDArray:
         # Placeholder image so the conv head stays in the graph for later re-use.
+        if not config_copy.use_vision:
+            return np.zeros((1, 1, 1), dtype=np.uint8)
         return np.zeros((1, config_copy.H_downsized, config_copy.W_downsized), dtype=np.uint8)
 
     def _orientation_matrix(self, state: Dict) -> npt.NDArray:
-        """World-to-car rotation: rows are right, up, forward in world coords.
+        """World-to-car rotation: rows are right, forward, up in world coords.
 
         BNG is z-up. Columns of R map car-frame basis to world; R.T maps world→car.
+        The (right, forward, up) order matches float_inputs_mean/std: the second
+        component is the driving direction and the third component is vertical.
         """
         right = np.asarray(state["right_vector"], dtype=np.float32)
-        up = np.asarray(state["up_vector"], dtype=np.float32)
         forward = np.asarray(state["forward_vector"], dtype=np.float32)
-        return np.column_stack((right, up, forward)).astype(np.float32)
+        up = np.asarray(state["up_vector"], dtype=np.float32)
+        return np.column_stack((right, forward, up)).astype(np.float32)
 
     def _reset_to_zone(self, zone_centers, zone_idx):
         target_zone, next_zone = zone_centers[zone_idx], zone_centers[zone_idx + 1]

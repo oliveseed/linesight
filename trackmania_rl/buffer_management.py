@@ -15,6 +15,10 @@ from config_files import config_copy
 from trackmania_rl.experience_replay.experience_replay_interface import Experience
 from trackmania_rl.reward_shaping import speedslide_quality_tarmac
 
+# Shared 1-byte stand-in for frames in visionless runs. Storing the real (blank)
+# frames in the replay buffer costs ~38 KB per transition and is pure waste.
+VISIONLESS_FRAME = np.zeros((1, 1, 1), dtype=np.uint8)
+
 
 @jit(nopython=True)
 def get_potential(state_float):
@@ -137,7 +141,7 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         for j in range(n_steps):
             rewards[j] = (gamma**j) * reward_into[i + j + 1] + (rewards[j - 1] if j >= 1 else 0)
 
-        state_img = rollout_results["frames"][i]
+        state_img = rollout_results["frames"][i] if config_copy.use_vision else VISIONLESS_FRAME
         state_float = rollout_results["state_float"][i]
         state_potential = get_potential(rollout_results["state_float"][i])
 
@@ -148,7 +152,7 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         next_state_is_terminal = ((i + n_steps) == (n_frames - 1)) and is_terminal
 
         if not next_state_is_terminal:
-            next_state_img = rollout_results["frames"][i + n_steps]
+            next_state_img = rollout_results["frames"][i + n_steps] if config_copy.use_vision else VISIONLESS_FRAME
             next_state_float = rollout_results["state_float"][i + n_steps]
             next_state_potential = get_potential(rollout_results["state_float"][i + n_steps])
         else:
