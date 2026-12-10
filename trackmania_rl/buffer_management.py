@@ -85,6 +85,23 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         n_wheels_off_track = float(rollout_results["wheels_off_track"][i])
         if n_wheels_off_track > 0:
             reward_into[i] -= config_copy.off_track_penalty * min(n_wheels_off_track, 4.0) / 4.0
+
+        # Penalty for pressing throttle and brake together, scaled by brake temperature.
+        # 1 - |throttle - brake| is maximal when both pedals are fully pressed.
+        throttle = rollout_results["throttle"][i]
+        brake = rollout_results["brake"][i]
+        if throttle > 0 and brake > 0:
+            brake_temp_factor = min(
+                max(
+                    (rollout_results["brake_temperature"][i] - config_copy.brake_temp_ambient)
+                    / (config_copy.brake_temp_max - config_copy.brake_temp_ambient),
+                    0.0,
+                ),
+                1.0,
+            )
+            reward_into[i] -= (
+                config_copy.brake_throttle_overlap_penalty * (1 - abs(throttle - brake)) #* brake_temp_factor
+            )
         
         # if rollout_results["current_zone_idx"][i] >= 41560: # hard coded finish zone idx
         #     reward_into[i] += 10

@@ -45,6 +45,10 @@ STATE_FIELDS = [
     ("fr_material", "i"),       #
     ("rl_material", "i"),       #
     ("rr_material", "i"),       #
+    ("fl_braketemp", "i"),      # per-wheel brake temperatures
+    ("fr_braketemp", "i"),      #
+    ("rl_braketemp", "i"),      #
+    ("rr_braketemp", "i"),      #
     ("damage_overall", "f"),
 ]
 STATE_STRUCT = struct.Struct("<" + "".join(fmt for _, fmt in STATE_FIELDS))
@@ -74,6 +78,7 @@ class VehicleInterface:
         #     pos=(0, -1.25, 1.25), dir=(0, 0, 0), field_of_view_y=70.0,
         #     is_streaming=True, is_using_shared_memory=True,
         #     is_render_annotations=False, is_render_depth=True,
+        #     is_visualised=True,
         # )
 
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -117,6 +122,7 @@ class VehicleInterface:
         state["slips"]              = (state.pop("fl_slip"),        state.pop("fr_slip"),       state.pop("rl_slip"),       state.pop("rr_slip"))
         state["downforces"]         = (state.pop("fl_downforce"),   state.pop("fr_downforce"),  state.pop("rl_downforce"),  state.pop("rr_downforce"))
         state["materials"]          = (state.pop("fl_material"),    state.pop("fr_material"),   state.pop("rl_material"),   state.pop("rr_material"))
+        state["braketemps"]         = (state.pop("fl_braketemp"),   state.pop("fr_braketemp"),  state.pop("rl_braketemp"),  state.pop("rr_braketemp"))
         return state
 
     def reset(self):

@@ -32,7 +32,7 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "nord1_seq_visionless2"
+run_name = "nord1_sbrs"
 # running_speed = 80
 
 tm_engine_step_per_action = 100
@@ -90,6 +90,14 @@ reward_per_m_advanced_along_centerline = 5 / 500
 off_track_penalty = 0.05
 damage_tolerance = 500
 crashed_penalty = -1
+
+# Penalty for pressing throttle and brake at the same time, scaled by brake temperature.
+# Applied only when both pedals are nonzero, per frame:
+#   brake_throttle_overlap_penalty * (1 - |throttle - brake|)
+#   * clip((brake_temp - brake_temp_ambient) / (brake_temp_max - brake_temp_ambient), 0, 1)
+brake_throttle_overlap_penalty = 0.01
+brake_temp_ambient = 20  # brake surface temperature when cold (C)
+brake_temp_max = 500  # brake surface temperature at which the penalty saturates (C)
 
 # Float input layout, in order:
 #   [temporal mini-race time]
@@ -152,9 +160,9 @@ tensorboard_suffix_schedule = [
     (150_000_000 * global_schedule_speed, "_7"),
 ]
 gamma_schedule = [
-    (0, 0.999),
-    (1_500_000, 0.999),
-    (2_500_000, 1),
+    (0, 0.99),
+    (1_500_000, 0.99),
+    (2_500_000, 0.99),
 ]
 
 batch_size = 512

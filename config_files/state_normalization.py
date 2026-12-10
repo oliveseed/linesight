@@ -20,7 +20,7 @@ float_inputs_mean = np.array(
         0.3,
         2.5,
         7000,
-        0.1,  
+        300,  
         # 4x4=16 Wheel contact material types
         0.5, 0.5, 0.5, 0.5,
         0.5, 0.5, 0.5, 0.5,
@@ -99,7 +99,7 @@ float_inputs_std = np.array(
         1,
         2,
         3000,
-        10,  
+        200,  
         # Wheel contact material types
         0.5, 0.5, 0.5, 0.5,
         0.5, 0.5, 0.5, 0.5,

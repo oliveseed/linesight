@@ -181,6 +181,7 @@ class GameInstanceManager:
         # Map available BNG signals into the gear/wheels block; pad the rest.
         slip = np.asarray(state["slips"], dtype=np.float32)
         downforce = np.asarray(state["downforces"], dtype=np.float32) / (1536 * 9.81) # hard coded car weight
+        braketemps = np.asarray(state["braketemps"], dtype=np.float32)
         wheel_contact_types = np.asarray([
             i == contact_materials.physics_behavior_fromint[whl]
             for whl in state["materials"]
@@ -206,7 +207,7 @@ class GameInstanceManager:
                         0.0,  # gearbox_state placeholder
                         float(state["gear"]),
                         float(state["rpm"]),
-                        0.0,  # gearbox counter placeholder
+                        np.max(braketemps), #0.0,  # gearbox counter placeholder
                     ],
                     dtype=np.float32,
                 ),
@@ -374,6 +375,9 @@ class GameInstanceManager:
             "damages": [],
             "tires_skid": [],
             "wheels_off_track": [],
+            "throttle": [],
+            "brake": [],
+            "brake_temperature": [],
             "furthest_zone_idx": 0,
         }
 
@@ -477,6 +481,9 @@ class GameInstanceManager:
                     rollout_results["damages"].append(state["damage_overall"])
                     rollout_results["tires_skid"].append(max(state["slips"]))
                     rollout_results["wheels_off_track"].append(sum(wheels_off_track))
+                    rollout_results["throttle"].append(float(state["throttle"]))
+                    rollout_results["brake"].append(float(state["brake"]))
+                    rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
                     this_rollout_is_finished = True
                     print(f"[TRUNCATION] vehicle {self.tmi_port} reached the finish")
                     break
@@ -532,6 +539,9 @@ class GameInstanceManager:
                 rollout_results["damages"].append(state["damage_overall"])
                 rollout_results["tires_skid"].append(max(state["slips"]))
                 rollout_results["wheels_off_track"].append(sum(wheels_off_track))
+                rollout_results["throttle"].append(float(state["throttle"]))
+                rollout_results["brake"].append(float(state["brake"]))
+                rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
 
                 if on_state is not None:
                     on_state(
