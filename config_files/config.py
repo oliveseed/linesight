@@ -28,7 +28,11 @@ from config_files.user_config import *
 W_downsized = 160
 H_downsized = 120
 
-run_name = "nord1_visionless1"
+# The policy is visionless. The conv head and the stored frames are disabled so
+# that replay memory and per-batch transfers are spent on state features instead.
+use_vision = False
+
+run_name = "nord1_sbtrackday_visionless1"
 # running_speed = 80
 
 tm_engine_step_per_action = 100
@@ -87,10 +91,42 @@ off_track_penalty = 0.05
 damage_tolerance = 500
 crashed_penalty = -1
 
-float_input_dim = 27 + 3 * n_zone_centers_in_inputs + 5 * n_prev_actions_in_inputs + 4 * n_contact_material_physics_behavior_types + 1
+# Penalty for pressing throttle and brake at the same time, scaled by brake temperature.
+# Applied only when both pedals are nonzero, per frame:
+#   brake_throttle_overlap_penalty * (1 - |throttle - brake|)
+#   * clip((brake_temp - brake_temp_ambient) / (brake_temp_max - brake_temp_ambient), 0, 1)
+brake_throttle_overlap_penalty = 0.01
+brake_temp_ambient = 20  # brake surface temperature when cold (C)
+brake_temp_max = 500  # brake surface temperature at which the penalty saturates (C)
+
+# Float input layout, in order:
+#   [temporal mini-race time]
+#   [n_prev_actions_in_inputs x 5 previous-action flags]
+#   [engine/car state: 4 controls + 4 slip + 4 downforce + 4 gearbox + 16 contact materials]
+#   [angular velocity (3), velocity (3), world-up in car frame (3)]
+#   [n_zone_centers_in_inputs x 3 upcoming centerline points, in car frame]
+#   [finish distance, distance to centerline]
+n_prev_action_flags_in_inputs = 5  # increase_throttle, increase_brake, left, right, center
+n_engine_features_per_frame = 4 + 4 + 4 + 4 + 4 * n_contact_material_physics_behavior_types
+n_features_before_zone_centers = (
+    1 + n_prev_action_flags_in_inputs * n_prev_actions_in_inputs + n_engine_features_per_frame + 3 + 3 + 3
+)
+float_input_dim = n_features_before_zone_centers + 3 * n_zone_centers_in_inputs + 2
+assert float_input_dim == 184, f"unexpected float_input_dim {float_input_dim}"
+
 float_hidden_dim = 256
-conv_head_output_dim = 5632
+# 0 disables the conv head entirely when use_vision is False.
+conv_head_output_dim = 5632 if use_vision else 0
 dense_hidden_dimension = 1024
+
+# Sequence encoders. The 40 upcoming centerline points are a sequence, and so is
+# the history of previous actions. These are encoded explicitly instead of being
+# flattened into the scalar MLP.
+track_encoder_hidden_dim = 64
+track_encoder_output_dim = 128
+action_encoder_hidden_dim = 16
+action_encoder_output_dim = 32
+raw_input_skip_dim = 128
 iqn_embedding_dimension = 64
 iqn_n = 8  # must be an even number because we sample tau symmetrically around 0.5
 iqn_k = 32  # must be an even number because we sample tau symmetrically around 0.5
@@ -124,9 +160,9 @@ tensorboard_suffix_schedule = [
     (150_000_000 * global_schedule_speed, "_7"),
 ]
 gamma_schedule = [
-    (0, 0.999),
-    (1_500_000, 0.999),
-    (2_500_000, 1),
+    (0, 0.99),
+    (1_500_000, 0.99),
+    (2_500_000, 0.99),
 ]
 
 batch_size = 512

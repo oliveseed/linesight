@@ -68,7 +68,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)
 
     base_dir = Path(__file__).resolve().parents[1]
-    save_dir = base_dir / "save" / "archive" / "sbrs_depth_21.5M_504"
+    save_dir = base_dir / "save" / "archive" / "sbtrackday_blind_22.3M_466"
     # save_dir.mkdir(parents=True, exist_ok=True)
 
     # print("Run:\n\n")
@@ -91,7 +91,7 @@ if __name__ == "__main__":
                 process_number,
             ),
         )
-        for process_number in range(1)#range(config_copy.gpu_collectors_count)
+        for process_number in range(2)#range(config_copy.gpu_collectors_count)
     ]
     for collector_process in collector_processes:
         collector_process.start()

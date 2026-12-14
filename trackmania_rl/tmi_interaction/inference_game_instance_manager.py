@@ -31,15 +31,11 @@ class GameInstanceManager:
     def __init__(
         self,
         game_spawning_lock,
-        running_speed=1,
-        run_steps_per_action=1,
         max_overall_duration_ms=2000,
         max_minirace_duration_ms=2000,
         tmi_port=None,
     ):
         self.iface = None
-        self.running_speed = running_speed
-        self.run_steps_per_action = run_steps_per_action
         self.max_overall_duration_ms = max_overall_duration_ms
         self.max_minirace_duration_ms = max_minirace_duration_ms
         self.tmi_port = tmi_port
@@ -107,17 +103,21 @@ class GameInstanceManager:
 
     def _blank_frame(self) -> npt.NDArray:
         # Placeholder image so the conv head stays in the graph for later re-use.
+        if not config_copy.use_vision:
+            return np.zeros((1, 1, 1), dtype=np.uint8)
         return np.zeros((1, config_copy.H_downsized, config_copy.W_downsized), dtype=np.uint8)
 
     def _orientation_matrix(self, state: Dict) -> npt.NDArray:
-        """World-to-car rotation: rows are right, up, forward in world coords.
+        """World-to-car rotation: rows are right, forward, up in world coords.
 
         BNG is z-up. Columns of R map car-frame basis to world; R.T maps world→car.
+        The (right, forward, up) order matches float_inputs_mean/std: the second
+        component is the driving direction and the third component is vertical.
         """
         right = np.asarray(state["right_vector"], dtype=np.float32)
-        up = np.asarray(state["up_vector"], dtype=np.float32)
         forward = np.asarray(state["forward_vector"], dtype=np.float32)
-        return np.column_stack((right, up, forward)).astype(np.float32)
+        up = np.asarray(state["up_vector"], dtype=np.float32)
+        return np.column_stack((right, forward, up)).astype(np.float32)
 
     def _reset_to_zone(self, zone_centers, zone_idx):
         target_zone, next_zone = zone_centers[zone_idx], zone_centers[zone_idx + 1]
@@ -132,6 +132,7 @@ class GameInstanceManager:
         state: dict,
         current_zone_idx: int,
         zone_centers: npt.NDArray,
+        distance_to_centerline: float,
         distance_since_track_begin: float,
         distance_from_start_track_to_prev_zone_transition: npt.NDArray,
         actions: list,
@@ -172,15 +173,9 @@ class GameInstanceManager:
         ]
 
         # Map available BNG signals into the gear/wheels block; pad the rest.
-        # [4 sliding, 4 ground contact, 4 damper, gearbox, gear, rpm, counter, 16 contact materials]
-        # sliding = (slip > 0).astype(np.float32)
-        # ground_contact = np.ones(4, dtype=np.float32)  # placeholder: always in contact
-        # damper = np.zeros(4, dtype=np.float32)
-        # contact_materials = np.zeros(
-        #     4 * config_copy.n_contact_material_physics_behavior_types, dtype=np.float32
-        # )
         slip = np.asarray(state["slips"], dtype=np.float32)
         downforce = np.asarray(state["downforces"], dtype=np.float32) / (1536 * 9.81)  # hard coded car weight
+        braketemps = np.asarray(state["braketemps"], dtype=np.float32)
         wheel_contact_types = np.asarray(
             [
                 i == contact_materials.physics_behavior_fromint[whl]
@@ -209,7 +204,7 @@ class GameInstanceManager:
                         0.0,  # gearbox_state placeholder
                         float(state["gear"]),
                         float(state["rpm"]),
-                        0.0,  # gearbox counter placeholder
+                        np.max(braketemps),
                     ],
                     dtype=np.float32,
                 ),
@@ -217,19 +212,19 @@ class GameInstanceManager:
             ]
         )
 
-        finish_distance = distance_from_start_track_to_prev_zone_transition[
-            len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map - 1
-            if len(distance_from_start_track_to_prev_zone_transition)
-            > len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map - 1
-            else -1
-        ]
-        # The distance array is indexed by zone transition; use finish_idx-aligned value.
-        finish_zone = len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map
-        finish_distance = distance_from_start_track_to_prev_zone_transition[
-            min(finish_zone - 1, len(distance_from_start_track_to_prev_zone_transition) - 1)
-        ]
+        # finish_distance = distance_from_start_track_to_prev_zone_transition[
+        #     len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map - 1
+        #     if len(distance_from_start_track_to_prev_zone_transition)
+        #     > len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map - 1
+        #     else -1
+        # ]
+        # # The distance array is indexed by zone transition; use finish_idx-aligned value.
+        # finish_zone = len(zone_centers) - config_copy.n_zone_centers_extrapolate_after_end_of_map
+        # finish_distance = distance_from_start_track_to_prev_zone_transition[
+        #     min(finish_zone - 1, len(distance_from_start_track_to_prev_zone_transition) - 1)
+        # ]
 
-        is_freewheeling = 1.0 if state["throttle"] <= 0.0 and state["brake"] <= 0.0 else 0.0
+        # is_freewheeling = 1.0 if state["throttle"] <= 0.0 and state["brake"] <= 0.0 else 0.0
 
         floats = np.hstack(
             (
@@ -238,7 +233,7 @@ class GameInstanceManager:
                     [
                         previous_action[input_str]
                         for previous_action in previous_actions
-                        for input_str in ["increase_throttle", "increase_brake", "left", "right"]
+                        for input_str in ["increase_throttle", "increase_brake", "left", "right", "center"]
                     ],
                     dtype=np.float32,
                 ),
@@ -247,11 +242,12 @@ class GameInstanceManager:
                 state_car_velocity_in_car_reference_system.ravel(),
                 state_y_map_vector_in_car_reference_system.ravel(),
                 state_zone_center_coordinates_in_car_reference_system.ravel(),
-                min(
-                    config_copy.margin_to_announce_finish_meters,
-                    finish_distance - distance_since_track_begin,
-                ),
-                is_freewheeling,
+                # min(
+                #     config_copy.margin_to_announce_finish_meters,
+                #     finish_distance - distance_since_track_begin,
+                # ),
+                0,
+                distance_to_centerline,
             )
         ).astype(np.float32)
         return floats
@@ -338,7 +334,6 @@ class GameInstanceManager:
         exploration_policy: Callable,
         zone_centers: npt.NDArray,
     ):
-        # zone_centers = get_vcp_centers_from_file(trajectory_path=None, config=config_copy)
         finish_idx = len(zone_centers) - 1 - config_copy.n_zone_centers_extrapolate_after_end_of_map
         first_zone_idx = config_copy.n_zone_centers_extrapolate_before_start_of_map
         vcp = make_virtual_checkpoints(zone_centers, finish_idx)
@@ -353,7 +348,7 @@ class GameInstanceManager:
 
         # All rollouts start from the beginning of the map so that zone-indexed
         # survival statistics are comparable across rollouts.
-        start_zone_idx = first_zone_idx
+        start_zone_idx = first_zone_idx #np.random.randint(first_zone_idx+16000, first_zone_idx+16100)
 
         self.last_rollout_crashed = False
         current_zone_idx = start_zone_idx
@@ -393,6 +388,8 @@ class GameInstanceManager:
                     last_progress_improvement_ms = race_time_ms
                     furthest_zone_idx = current_zone_idx
 
+                distance_to_centerline = self._distance_to_centerline(position, current_zone_idx, zone_centers)
+                
                 distance_since_track_begin = self._meters_along_centerline(
                     position,
                     current_zone_idx,
@@ -408,13 +405,14 @@ class GameInstanceManager:
                     state,
                     current_zone_idx,
                     zone_centers,
+                    distance_to_centerline,
                     distance_since_track_begin,
                     distance_from_start_track_to_prev_zone_transition,
                     actions,
                 )
 
-                # frame = self._blank_frame()
-                frame = self.iface.get_visual_input(vis_type="depth")
+                frame = self._blank_frame()
+                # frame = self.iface.get_visual_input(vis_type="depth")
 
                 # Finished the race (reached final real VCP).
                 if current_zone_idx >= finish_idx:
@@ -443,7 +441,7 @@ class GameInstanceManager:
                 actions.append(action_idx)
 
                 # Vehicle got too damaged
-                if state["damage_overall"] >= config_copy.max_damage_ceiling:
+                if state["damage_overall"] >= 10000:#config_copy.damage_tolerance:
                     print(f"[TRUNCATION] vehicle {self.tmi_port} crashed at zone {current_zone_idx} {state['damage_overall']}")
                     truncation_reason = "crash"
                     this_rollout_is_finished = True
@@ -454,13 +452,7 @@ class GameInstanceManager:
                 state = self.iface.get_state()
 
                 race_time_ms = int(round(float(state["sim_time"]) * 1000))
-                n_th_action_we_compute += 1
-
-                # print("state", state)
-            # print("time", race_time_ms, last_progress_improvement_ms, self.max_minirace_duration_ms)
-            # print("rollout", rollout_results['current_zone_idx'], rollout_results['furthest_zone_idx'], rollout_results['actions'])
-            # print("furthest vcp reached", rollout_results['furthest_zone_idx'])
-            # print("damages", rollout_results['damages'])
+                # n_th_action_we_compute += 1
 
         except (ConnectionError, OSError, TimeoutError) as err:  # (ConnectionError, OSError, TimeoutError) as err:
             print("Cutoff rollout due to vehicle interface error:", err)

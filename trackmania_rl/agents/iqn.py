@@ -30,30 +30,105 @@ class IQN_Network(torch.nn.Module):
         n_actions: int,
         float_inputs_mean: npt.NDArray,
         float_inputs_std: npt.NDArray,
+        scalar_inputs_dim: int,
+        zone_centers_start: int,
+        n_zone_centers: int,
+        n_prev_actions: int,
+        n_prev_action_flags: int,
+        track_encoder_hidden_dim: int,
+        track_encoder_output_dim: int,
+        action_encoder_hidden_dim: int,
+        action_encoder_output_dim: int,
+        raw_input_skip_dim: int,
     ):
         super().__init__()
         self.iqn_embedding_dimension = iqn_embedding_dimension
-        img_head_channels = [1, 16, 32, 64, 32]
+        self.n_actions = n_actions
+
+        # Layout of the flat float vector (see config_files/config.py).
+        self.prev_actions_start = 1
+        self.prev_actions_end = self.prev_actions_start + n_prev_actions * n_prev_action_flags
+        self.scalar_inputs_dim = scalar_inputs_dim
+        self.zone_centers_start = zone_centers_start
+        self.zone_centers_end = zone_centers_start + 3 * n_zone_centers
+        self.n_zone_centers = n_zone_centers
+        self.n_prev_actions = n_prev_actions
+        self.n_prev_action_flags = n_prev_action_flags
+        assert self.prev_actions_end <= self.scalar_inputs_dim <= self.zone_centers_start
+        assert self.zone_centers_end <= float_inputs_dim
+        assert conv_head_output_dim % 2 == 0 or conv_head_output_dim == 0
+
+        self.use_vision = conv_head_output_dim > 0
         activation_function = torch.nn.LeakyReLU
-        self.img_head = torch.nn.Sequential(
-            torch.nn.Conv2d(in_channels=img_head_channels[0], out_channels=img_head_channels[1], kernel_size=(4, 4), stride=2),
-            activation_function(inplace=True),
-            torch.nn.Conv2d(in_channels=img_head_channels[1], out_channels=img_head_channels[2], kernel_size=(4, 4), stride=2),
-            activation_function(inplace=True),
-            torch.nn.Conv2d(in_channels=img_head_channels[2], out_channels=img_head_channels[3], kernel_size=(3, 3), stride=2),
-            activation_function(inplace=True),
-            torch.nn.Conv2d(in_channels=img_head_channels[3], out_channels=img_head_channels[4], kernel_size=(3, 3), stride=1),
-            activation_function(inplace=True),
-            torch.nn.Flatten(),
-        )
-        self.float_feature_extractor = torch.nn.Sequential(
-            torch.nn.Linear(float_inputs_dim, float_hidden_dim),
+
+        if self.use_vision:
+            img_head_channels = [1, 16, 32, 64, 32]
+            self.img_head = torch.nn.Sequential(
+                torch.nn.Conv2d(in_channels=img_head_channels[0], out_channels=img_head_channels[1], kernel_size=(4, 4), stride=2),
+                activation_function(inplace=True),
+                torch.nn.Conv2d(in_channels=img_head_channels[1], out_channels=img_head_channels[2], kernel_size=(4, 4), stride=2),
+                activation_function(inplace=True),
+                torch.nn.Conv2d(in_channels=img_head_channels[2], out_channels=img_head_channels[3], kernel_size=(3, 3), stride=2),
+                activation_function(inplace=True),
+                torch.nn.Conv2d(in_channels=img_head_channels[3], out_channels=img_head_channels[4], kernel_size=(3, 3), stride=1),
+                activation_function(inplace=True),
+                torch.nn.Flatten(),
+            )
+        else:
+            # Kept as an identity so the scripted module always has the attribute.
+            self.img_head = torch.nn.Identity()
+
+        # Scalar state: temporal horizon, controls, car state and the 3 vectors
+        # that describe the car in its own frame.
+        self.scalar_encoder = torch.nn.Sequential(
+            torch.nn.Linear(scalar_inputs_dim, float_hidden_dim),
             activation_function(inplace=True),
             torch.nn.Linear(float_hidden_dim, float_hidden_dim),
             activation_function(inplace=True),
         )
 
-        dense_input_dimension = conv_head_output_dim + float_hidden_dim
+        # Raw skip connection over the entire flat vector. This preserves the
+        # representation power of the old flat MLP as a fallback.
+        self.raw_skip = torch.nn.Sequential(
+            torch.nn.Linear(float_inputs_dim, raw_input_skip_dim),
+            activation_function(inplace=True),
+        )
+
+        # Previous-action sequence: 4 x 5 flags -> per-step embedding -> GRU.
+        self.action_embedding = torch.nn.Sequential(
+            torch.nn.Linear(n_prev_action_flags, action_encoder_hidden_dim),
+            activation_function(inplace=True),
+        )
+        self.action_gru = torch.nn.GRU(
+            input_size=action_encoder_hidden_dim,
+            hidden_size=action_encoder_output_dim,
+            batch_first=True,
+        )
+
+        # Upcoming-centerline sequence: 40 points x 11 geometric features ->
+        # dilated 1D convolutions with a growing receptive field.
+        self.n_zone_center_features = 11
+        self.track_encoder = torch.nn.Sequential(
+            torch.nn.Conv1d(self.n_zone_center_features, track_encoder_hidden_dim, kernel_size=3, padding=1, dilation=1),
+            activation_function(inplace=True),
+            torch.nn.Conv1d(track_encoder_hidden_dim, track_encoder_hidden_dim, kernel_size=3, padding=2, dilation=2),
+            activation_function(inplace=True),
+            torch.nn.Conv1d(track_encoder_hidden_dim, track_encoder_hidden_dim, kernel_size=3, padding=4, dilation=4),
+            activation_function(inplace=True),
+            torch.nn.Conv1d(track_encoder_hidden_dim, track_encoder_hidden_dim, kernel_size=3, padding=8, dilation=8),
+            activation_function(inplace=True),
+        )
+        self.track_proj = torch.nn.Sequential(
+            torch.nn.Linear(2 * track_encoder_hidden_dim, track_encoder_output_dim),
+            activation_function(inplace=True),
+        )
+
+        combined_dim = float_hidden_dim + raw_input_skip_dim + action_encoder_output_dim + track_encoder_output_dim
+        self.fusion = torch.nn.Sequential(
+            torch.nn.Linear(combined_dim, dense_hidden_dimension // 2),
+            activation_function(inplace=True),
+        )
+        dense_input_dimension = conv_head_output_dim + dense_hidden_dimension // 2
 
         self.A_head = torch.nn.Sequential(
             torch.nn.Linear(dense_input_dimension, dense_hidden_dimension // 2),
@@ -68,8 +143,6 @@ class IQN_Network(torch.nn.Module):
         self.iqn_fc = torch.nn.Sequential(torch.nn.Linear(iqn_embedding_dimension, dense_input_dimension), torch.nn.LeakyReLU(inplace=True))
         self.initialize_weights()
 
-        self.n_actions = n_actions
-
         # States are not normalized when the method forward() is called. Normalization is done as the first step of the forward() method.
         self.float_inputs_mean = torch.tensor(float_inputs_mean, dtype=torch.float32).to("cuda")
         self.float_inputs_std = torch.tensor(float_inputs_std, dtype=torch.float32).to("cuda")
@@ -77,9 +150,21 @@ class IQN_Network(torch.nn.Module):
     def initialize_weights(self):
         lrelu_neg_slope = 1e-2
         activation_gain = torch.nn.init.calculate_gain("leaky_relu", lrelu_neg_slope)
-        for module in [self.img_head, self.float_feature_extractor, self.A_head[:-1], self.V_head[:-1]]:
+        modules = [
+            self.scalar_encoder,
+            self.raw_skip,
+            self.action_embedding,
+            self.track_encoder,
+            self.track_proj,
+            self.fusion,
+            self.A_head[:-1],
+            self.V_head[:-1],
+        ]
+        if self.use_vision:
+            modules.append(self.img_head)
+        for module in modules:
             for m in module:
-                if isinstance(m, torch.nn.Conv2d) or isinstance(m, torch.nn.Linear):
+                if isinstance(m, (torch.nn.Conv1d, torch.nn.Conv2d, torch.nn.Linear)):
                     utilities.init_orthogonal(m, activation_gain)
         utilities.init_orthogonal(
             self.iqn_fc[0], np.sqrt(2) * activation_gain
@@ -87,17 +172,63 @@ class IQN_Network(torch.nn.Module):
         for module in [self.A_head[-1], self.V_head[-1]]:
             utilities.init_orthogonal(module)
 
+    def encode_track_sequence(self, zone_centers: torch.Tensor) -> torch.Tensor:
+        """Encode the upcoming centerline points.
+
+        Args:
+            zone_centers: (batch_size, n_zone_centers, 3) positions relative to
+                the car, expressed in the car frame as (right, forward, up), in
+                meters.
+
+        Returns:
+            (batch_size, track_encoder_output_dim) embedding.
+        """
+        right = zone_centers[:, :, 0]
+        forward = zone_centers[:, :, 1]
+        up = zone_centers[:, :, 2]
+
+        # Distance from the car to each future point, and point-to-point deltas.
+        distance = torch.sqrt(right * right + forward * forward + up * up + 1e-6)
+        previous = torch.cat((torch.zeros_like(zone_centers[:, :1, :]), zone_centers[:, :-1, :]), dim=1)
+        delta = (zone_centers - previous) / 10.0  # centerline points are 10 m apart
+
+        # Heading change between successive points is a direct curvature signal.
+        heading = torch.atan2(right, forward)
+        previous_heading = torch.cat((heading[:, :1], heading[:, :-1]), dim=1)
+        heading_change = torch.remainder(heading - previous_heading + math.pi, 2 * math.pi) - math.pi
+
+        features = torch.cat(
+            (
+                zone_centers / 100.0,
+                delta,
+                zone_centers / distance.unsqueeze(2),
+                (torch.log1p(distance) / 5.9939614).unsqueeze(2),  # log1p(400 m)
+                heading_change.unsqueeze(2),
+            ),
+            dim=2,
+        )  # (batch_size, n_zone_centers, 11)
+
+        features = features.transpose(1, 2)  # (batch_size, 11, n_zone_centers)
+        features = self.track_encoder(features)
+        pooled = torch.cat((features.mean(dim=2), features.max(dim=2)[0]), dim=1)
+        return self.track_proj(pooled)
+
     def forward(
         self, img: torch.Tensor, float_inputs: torch.Tensor, num_quantiles: int, tau: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         This method implements the forward pass through the IQN neural network.
 
-        The neural network is structured with two input heads:
-            - one for images, with Conv2D layers
-            - one for float features with Dense layers
+        The neural network is structured as:
+            - a scalar MLP over the temporal horizon, controls, car state and
+              frame vectors,
+            - a 1D convolutional encoder over the upcoming-centerline sequence,
+            - a GRU encoder over the previous-action sequence,
+            - an optional Conv2D image head (only when use_vision is enabled),
+            - a raw skip connection over the full flat vector.
 
-        The embedding extracted by these two input heads are concatenated, mixed (Hadamard product) with an embedding for IQN quantiles.
+        The embeddings are concatenated, mixed (Hadamard product) with an
+        embedding for IQN quantiles, then fed to a dueling network.
 
         A dueling network architecture (https://arxiv.org/abs/1511.06581) is implemented, two output heads predict:
             - the value of a (state, quantile) pair
@@ -107,6 +238,7 @@ class IQN_Network(torch.nn.Module):
 
         Args:
             img: a torch.Tensor of shape (batch_size, 1, H, W) and type float16 or float32, depending on context.
+                 Ignored when the network is visionless.
             float_inputs: a torch.Tensor of shape (batch_size, float_input_dim) and type float16 or float32, depending on context.
             num_quantiles: the number of quantiles, defined as N or N' in the IQN paper (https://arxiv.org/pdf/1806.06923).
             tau: if not None, a torch.Tensor of shape (batch_size * num_quantiles) the specifies the exact quantiles for which the neural network should return Q values
@@ -117,9 +249,29 @@ class IQN_Network(torch.nn.Module):
             tau: a torch.Tensor of shape (batch_size * num_quantiles, 1) representing the quantiles used to make each prediction
         """
         batch_size = img.shape[0]
-        img_outputs = self.img_head(img)
-        float_outputs = self.float_feature_extractor((float_inputs - self.float_inputs_mean) / self.float_inputs_std)
-        concat = torch.cat((img_outputs, float_outputs), 1)  # (batch_size, dense_input_dimension)
+        normalized_inputs = (float_inputs - self.float_inputs_mean) / self.float_inputs_std
+
+        scalar_features = self.scalar_encoder(normalized_inputs.narrow(1, 0, self.scalar_inputs_dim))
+        raw_skip_features = self.raw_skip(normalized_inputs)
+
+        previous_actions = float_inputs.narrow(
+            1, self.prev_actions_start, self.prev_actions_end - self.prev_actions_start
+        ).reshape(batch_size, self.n_prev_actions, self.n_prev_action_flags)
+        action_features = self.action_embedding(previous_actions)
+        action_features, _ = self.action_gru(action_features)
+        action_features = action_features[:, -1, :]
+
+        zone_centers = float_inputs.narrow(
+            1, self.zone_centers_start, self.zone_centers_end - self.zone_centers_start
+        ).reshape(batch_size, self.n_zone_centers, 3)
+        track_features = self.encode_track_sequence(zone_centers)
+
+        combined = torch.cat((scalar_features, raw_skip_features, action_features, track_features), dim=1)
+        combined = self.fusion(combined)
+
+        if self.use_vision:
+            img_outputs = self.img_head(img)
+            combined = torch.cat((img_outputs, combined), dim=1)  # (batch_size, dense_input_dimension)
         if tau is None:
             tau = (
                 torch.arange(num_quantiles // 2, device="cuda", dtype=torch.float32).repeat_interleave(batch_size).unsqueeze(1)
@@ -136,12 +288,12 @@ class IQN_Network(torch.nn.Module):
         # (batch_size*num_quantiles, dense_input_dimension)
         quantile_net = self.iqn_fc(quantile_net)
         # (batch_size*num_quantiles, dense_input_dimension)
-        concat = concat.repeat(num_quantiles, 1)
+        combined = combined.repeat(num_quantiles, 1)
         # (batch_size*num_quantiles, dense_input_dimension)
-        concat = concat * quantile_net
+        combined = combined * quantile_net
 
-        A = self.A_head(concat)  # (batch_size*num_quantiles, n_actions)
-        V = self.V_head(concat)  # (batch_size*num_quantiles, 1)
+        A = self.A_head(combined)  # (batch_size*num_quantiles, n_actions)
+        V = self.V_head(combined)  # (batch_size*num_quantiles, 1)
 
         Q = V + A - A.mean(dim=-1).unsqueeze(-1)
 
@@ -457,6 +609,16 @@ def make_untrained_iqn_network(jit: bool, is_inference: bool) -> Tuple[IQN_Netwo
         n_actions=len(config_copy.inputs),
         float_inputs_mean=config_copy.float_inputs_mean,
         float_inputs_std=config_copy.float_inputs_std,
+        scalar_inputs_dim=config_copy.n_features_before_zone_centers,
+        zone_centers_start=config_copy.n_features_before_zone_centers,
+        n_zone_centers=config_copy.n_zone_centers_in_inputs,
+        n_prev_actions=config_copy.n_prev_actions_in_inputs,
+        n_prev_action_flags=config_copy.n_prev_action_flags_in_inputs,
+        track_encoder_hidden_dim=config_copy.track_encoder_hidden_dim,
+        track_encoder_output_dim=config_copy.track_encoder_output_dim,
+        action_encoder_hidden_dim=config_copy.action_encoder_hidden_dim,
+        action_encoder_output_dim=config_copy.action_encoder_output_dim,
+        raw_input_skip_dim=config_copy.raw_input_skip_dim,
     )
     if jit:
         if config_copy.is_linux:

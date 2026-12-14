@@ -21,7 +21,7 @@ from trackmania_rl.bng_trajectory import (
     get_vcp_centers_from_file,
     update_current_zone_idx,
 )
-from trackmania_rl.tmi_interaction.bng_interface import VehicleInterface
+from trackmania_rl.tmi_interaction.bngpy_interface import VehicleInterface
 from trackmania_rl import contact_materials
 
 
@@ -107,17 +107,23 @@ class GameInstanceManager:
 
     def _blank_frame(self) -> npt.NDArray:
         # Placeholder image so the conv head stays in the graph for later re-use.
+        # When the policy is visionless, keep it tiny: frames are stored in the
+        # replay buffer and sent between processes, so a real H x W image is waste.
+        if not config_copy.use_vision:
+            return np.zeros((1, 1, 1), dtype=np.uint8)
         return np.zeros((1, config_copy.H_downsized, config_copy.W_downsized), dtype=np.uint8)
 
     def _orientation_matrix(self, state: Dict) -> npt.NDArray:
-        """World-to-car rotation: rows are right, up, forward in world coords.
+        """World-to-car rotation: rows are right, forward, up in world coords.
 
         BNG is z-up. Columns of R map car-frame basis to world; R.T maps world→car.
+        The (right, forward, up) order matches float_inputs_mean/std: the second
+        component is the driving direction and the third component is vertical.
         """
         right = np.asarray(state["right_vector"], dtype=np.float32)
-        up = np.asarray(state["up_vector"], dtype=np.float32)
         forward = np.asarray(state["forward_vector"], dtype=np.float32)
-        return np.column_stack((right, foward, up)).astype(np.float32)
+        up = np.asarray(state["up_vector"], dtype=np.float32)
+        return np.column_stack((right, forward, up)).astype(np.float32)
 
     def _reset_to_zone(self, zone_centers, zone_idx):
         target_zone, next_zone = zone_centers[zone_idx], zone_centers[zone_idx+1]
@@ -173,15 +179,9 @@ class GameInstanceManager:
         ]
         
         # Map available BNG signals into the gear/wheels block; pad the rest.
-        # [4 sliding, 4 ground contact, 4 damper, gearbox, gear, rpm, counter, 16 contact materials]
-        # sliding = (slip > 0).astype(np.float32)
-        # ground_contact = np.ones(4, dtype=np.float32)  # placeholder: always in contact
-        # damper = np.zeros(4, dtype=np.float32)
-        # contact_materials = np.zeros(
-        #     4 * config_copy.n_contact_material_physics_behavior_types, dtype=np.float32
-        # )
         slip = np.asarray(state["slips"], dtype=np.float32)
         downforce = np.asarray(state["downforces"], dtype=np.float32) / (1536 * 9.81) # hard coded car weight
+        braketemps = np.asarray(state["braketemps"], dtype=np.float32)
         wheel_contact_types = np.asarray([
             i == contact_materials.physics_behavior_fromint[whl]
             for whl in state["materials"]
@@ -195,7 +195,7 @@ class GameInstanceManager:
                         float(state['throttle']),
                         float(state['brake']),
                         float(state['steering']),
-                        min(config_copy.max_damage_ceiling, float(state['damage_overall'])),
+                        min(config_copy.damage_tolerance, float(state['damage_overall'])),
                     ], 
                     dtype=np.float32,
                 ),
@@ -207,7 +207,7 @@ class GameInstanceManager:
                         0.0,  # gearbox_state placeholder
                         float(state["gear"]),
                         float(state["rpm"]),
-                        0.0,  # gearbox counter placeholder
+                        np.max(braketemps), #0.0,  # gearbox counter placeholder
                     ],
                     dtype=np.float32,
                 ),
@@ -335,12 +335,10 @@ class GameInstanceManager:
     def rollout(
         self,
         exploration_policy: Callable,
-        # map_path: str,
         zone_centers: npt.NDArray,
         update_network: Callable,
         on_state: Callable | None = None,
     ):
-        # zone_centers = get_vcp_centers_from_file(trajectory_path=None, config=config_copy)
         finish_idx = len(zone_centers) - 1 - config_copy.n_zone_centers_extrapolate_after_end_of_map
         first_zone_idx = config_copy.n_zone_centers_extrapolate_before_start_of_map
         vcp = make_virtual_checkpoints(zone_centers, finish_idx)
@@ -377,6 +375,9 @@ class GameInstanceManager:
             "damages": [],
             "tires_skid": [],
             "wheels_off_track": [],
+            "throttle": [],
+            "brake": [],
+            "brake_temperature": [],
             "furthest_zone_idx": 0,
         }
 
@@ -480,6 +481,9 @@ class GameInstanceManager:
                     rollout_results["damages"].append(state["damage_overall"])
                     rollout_results["tires_skid"].append(max(state["slips"]))
                     rollout_results["wheels_off_track"].append(sum(wheels_off_track))
+                    rollout_results["throttle"].append(float(state["throttle"]))
+                    rollout_results["brake"].append(float(state["brake"]))
+                    rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
                     this_rollout_is_finished = True
                     print(f"[TRUNCATION] vehicle {self.tmi_port} reached the finish")
                     break
@@ -496,7 +500,7 @@ class GameInstanceManager:
 
                 # Vehicle got too damaged
                 if state["damage_overall"] >= config_copy.damage_tolerance:
-                # if sum(1 for damage in rollout_results["damages"] if damage >= config_copy.max_damage_ceiling) >= config_copy.temporal_mini_race_duration_actions:
+                # if sum(1 for damage in rollout_results["damages"] if damage >= config_copy.damage_tolerance) >= config_copy.temporal_mini_race_duration_actions:
                     # print("max damage exceeded and timeout reached")
                     end_race_stats["race_finished"] = False
                     end_race_stats["race_time"] = config_copy.cutoff_rollout_if_race_not_finished_within_duration_ms
@@ -535,6 +539,9 @@ class GameInstanceManager:
                 rollout_results["damages"].append(state["damage_overall"])
                 rollout_results["tires_skid"].append(max(state["slips"]))
                 rollout_results["wheels_off_track"].append(sum(wheels_off_track))
+                rollout_results["throttle"].append(float(state["throttle"]))
+                rollout_results["brake"].append(float(state["brake"]))
+                rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
 
                 if on_state is not None:
                     on_state(
@@ -557,13 +564,6 @@ class GameInstanceManager:
 
                 race_time_ms = int(round(float(state["sim_time"]) * 1000))
                 n_th_action_we_compute += 1
-
-                # print("state", state)
-
-            # print("time", race_time_ms, last_progress_improvement_ms, self.max_minirace_duration_ms)
-            # print("rollout", rollout_results['current_zone_idx'], rollout_results['furthest_zone_idx'], rollout_results['actions'])
-            # print("furthest vcp reached", rollout_results['furthest_zone_idx'])
-            # print("damages", rollout_results['damages'])
 
             # Normalize instrumentation to a per-50ms basis like the TM code.
             race_time_for_norm = max(end_race_stats.get("race_time_for_ratio", race_time_ms), 1)
