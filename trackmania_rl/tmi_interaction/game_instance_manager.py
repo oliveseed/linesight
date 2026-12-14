@@ -21,7 +21,7 @@ from trackmania_rl.bng_trajectory import (
     get_vcp_centers_from_file,
     update_current_zone_idx,
 )
-from trackmania_rl.tmi_interaction.bng_interface import VehicleInterface
+from trackmania_rl.tmi_interaction.bngpy_interface import VehicleInterface
 from trackmania_rl import contact_materials
 
 

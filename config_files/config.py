@@ -32,7 +32,7 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "nord1_sbrs"
+run_name = "nord1_sbtrackday_visionless1"
 # running_speed = 80
 
 tm_engine_step_per_action = 100
