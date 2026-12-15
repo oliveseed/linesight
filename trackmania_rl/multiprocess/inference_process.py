@@ -67,14 +67,19 @@ def inference_process_fn(
         inference_network.eval()
 
         rollout_start_time = time.perf_counter()
-        tmi.rollout(
+        rollout_results = tmi.rollout(
             exploration_policy=inferer.get_exploration_action,
             zone_centers=zone_centers,
         )
+        # print(rollout_results)
         rollout_end_time = time.perf_counter()
         rollout_duration = rollout_end_time - rollout_start_time
         print(
-            f"[inference] vehicle {tmi_port} loop {loop_number}: "
-            f"duration={rollout_duration:.2f}s",
+            f"[ROLLOUT ENDED] vehicle {tmi_port} loop {loop_number}:\n"
+            f"truncation reason: {rollout_results['truncation_reason']}\n"
+            f"zone: {rollout_results['furthest_zone_idx']}\n"
+            f"damage: {rollout_results['damage_level']}\n"
+            f"duration (simulation): {(rollout_results['race_time_ms'] / 1000):.2f}s\n"
+            f"duration (wall-clock): {rollout_duration:.2f}s\n",
             flush=True,
         )

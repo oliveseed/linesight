@@ -416,7 +416,6 @@ class GameInstanceManager:
 
                 # Finished the race (reached final real VCP).
                 if current_zone_idx >= finish_idx:
-                    print(f"[TRUNCATION] vehicle {self.tmi_port} reached the finish")
                     truncation_reason = "finish"
                     this_rollout_is_finished = True
                     break
@@ -426,7 +425,6 @@ class GameInstanceManager:
                     race_time_ms > self.max_overall_duration_ms
                     or race_time_ms > last_progress_improvement_ms + self.max_minirace_duration_ms
                 ):
-                    print(f"[TRUNCATION] vehicle {self.tmi_port} timed out at zone {current_zone_idx}")
                     truncation_reason = "timeout"
                     this_rollout_is_finished = True
                     break
@@ -441,8 +439,7 @@ class GameInstanceManager:
                 actions.append(action_idx)
 
                 # Vehicle got too damaged
-                if state["damage_overall"] >= 10000:#config_copy.damage_tolerance:
-                    print(f"[TRUNCATION] vehicle {self.tmi_port} crashed at zone {current_zone_idx} {state['damage_overall']}")
+                if state["damage_overall"] >= 15000:#config_copy.damage_tolerance:
                     truncation_reason = "crash"
                     this_rollout_is_finished = True
                     break
@@ -466,6 +463,7 @@ class GameInstanceManager:
             "end_zone_idx": int(current_zone_idx),
             "race_time_ms": int(race_time_ms),
             "truncation_reason": truncation_reason,
+            "damage_level": state["damage_overall"],
             "race_finished": truncation_reason == "finish",
         }
         return result
