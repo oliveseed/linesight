@@ -381,7 +381,7 @@ class GameInstanceManager:
             "furthest_zone_idx": 0,
         }
 
-        if np.random.rand() < 0.75:
+        if np.random.rand() < config_copy.probability_to_start_at_beginning:
             start_zone_idx = first_zone_idx
             end_race_stats["is_start_at_beginning"] = True
         else:
