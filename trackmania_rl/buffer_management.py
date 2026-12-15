@@ -139,14 +139,6 @@ def fill_buffer_from_rollout_with_n_steps_rule(
                     config_copy.engineered_reward_min_dist_to_cur_vcp,
                     min(config_copy.engineered_reward_max_dist_to_cur_vcp, np.linalg.norm(rollout_results["state_float"][i][62:65])),
                 )
-    # Explicit terminal reward for crossing the finish line. Without it, finishing pays
-    # exactly what the last few meters of progress pay, while the whole back half of a
-    # 21.5 km lap is only visible through a 7 s undiscounted mini-race return.
-    finish_bonus_applied = 0.0
-    if "race_time" in rollout_results:
-        finish_bonus_applied = config_copy.finish_bonus
-        reward_into[n_frames - 1] += finish_bonus_applied
-
     # print(rollout_results["damages"])
     # print(reward_into)
     for i in range(n_frames - 1):  # Loop over all frames that were generated
@@ -221,9 +213,7 @@ def fill_buffer_from_rollout_with_n_steps_rule(
     # rollout_results["damages"] (see game_instance_manager), which makes
     # vehicle_remaining_health <= 0 and triggers the same crashed_penalty.
     reward_excluding_crash_and_timeout_penalties = float(
-        reward_into.sum()
-        - n_crash_and_timeout_penalty_frames * config_copy.crashed_penalty
-        - finish_bonus_applied
+        reward_into.sum() - n_crash_and_timeout_penalty_frames * config_copy.crashed_penalty
     )
     wheels_off_track_pct = 100.0 * float(
         np.mean(np.asarray(rollout_results["wheels_off_track"], dtype=np.float32) > 0)

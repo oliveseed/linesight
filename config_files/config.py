@@ -32,7 +32,7 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "nord1_sbtrackday_visionless2"
+run_name = "nord1_sbtrackday_visionless1"
 # running_speed = 80
 
 tm_engine_step_per_action = 100
@@ -46,11 +46,6 @@ n_prev_actions_in_inputs = 4
 n_contact_material_physics_behavior_types = 4  # See contact_materials.py
 cutoff_rollout_if_race_not_finished_within_duration_ms = 600_000
 cutoff_rollout_if_no_vcp_passed_within_duration_ms = 2_000
-# Fraction of rollouts that start at the beginning of the track. Others start at a
-# uniformly random position, which is the only source of fresh data for the last
-# 15 km of a 21.5 km track. 0.75 (Trackmania default, 1-minute laps) starved the
-# back half of the map of data and made deep-track skill decay late in training.
-probability_to_start_at_beginning = 0.5
 
 temporal_mini_race_duration_ms = 7000
 temporal_mini_race_duration_actions = temporal_mini_race_duration_ms // ms_per_action
@@ -95,13 +90,6 @@ reward_per_m_advanced_along_centerline = 5 / 500
 off_track_penalty = 0.05
 damage_tolerance = 500
 crashed_penalty = -1
-
-# One-off reward added on the frame where the finish line is crossed. Q values are
-# sums of undiscounted rewards over a 7 s mini-race, so without this a crash at km 20
-# of a 21.5 km lap costs almost nothing (crashed_penalty is 1.25 s worth of driving)
-# and finishing pays nothing at all. 5 reward units ~ 6 s of lap time, i.e. the agent
-# may trade a few seconds for a lap it can actually complete.
-finish_bonus = 5.0
 
 # Penalty for pressing throttle and brake at the same time, scaled by brake temperature.
 # Applied only when both pedals are nonzero, per frame:
