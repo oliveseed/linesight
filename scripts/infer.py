@@ -68,7 +68,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)
 
     base_dir = Path(__file__).resolve().parents[1]
-    save_dir = base_dir / "save" / "archive" / "sbrs_blind_16.5M_515"
+    save_dir = base_dir / "save" / "archive" / "auto_sbtrackday_15.9M_127"
     # save_dir.mkdir(parents=True, exist_ok=True)
 
     # print("Run:\n\n")

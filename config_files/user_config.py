@@ -22,10 +22,14 @@ trackmania_base_path = Path(os.path.expanduser("~")) / "Documents" / "TrackMania
 # If using multiple instances, the ports used will be base_tmi_port + 1, +2, +3, etc...
 base_tmi_port = 8478
 
-# BeamNG MCP bridge (beamng-game mod). It is used to discover spawned vehicles
-# and to load the vehicle Lua extension that speaks the collector protocol,
-# which avoids depending on beamngpy.
+# BeamNG MCP bridge (beamng-game mod). Kept for legacy benchmark scripts only;
+# the normal interface uses the user-mod Linesight bridge below.
 beamng_mcp_url = "http://127.0.0.1:29292/mcp"
+
+# Local control channel exposed by the user-mod GE extension
+# <user>/mods/unpacked/extractdata/lua/ge/extensions/linesightBridge.lua.
+beamng_bridge_host = "127.0.0.1"
+beamng_bridge_port = 29293
 
 # Name of the vehicle extension in
 # <user>/mods/unpacked/extractdata/lua/vehicle/extensions/<name>.lua

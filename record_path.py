@@ -8,16 +8,19 @@ import argparse
 import numpy as np
 from trackmania_rl.tmi_interaction.bng_interface import VehicleInterface
 
+TIME_LIMIT_SECS = 180
+ACTION_PER_STEP = 20
+
 def main():
-    parser = argparse.ArgumentParser(description="A script that greets a user.")
-    parser.add_argument("-p", "--port", type=int, default=5000, help="Number of times to greet.")
+    parser = argparse.ArgumentParser(description="description")
+    parser.add_argument("-p", "--port", type=int, default=8478, help="help")
     args = parser.parse_args()
 
     port = args.port
     vehicle = VehicleInterface(port)
 
     positions = []
-    for _ in range(60*10*20):
+    for _ in range(TIME_LIMIT_SECS * ACTION_PER_STEP):
         state = vehicle.get_state()
         sim_time = state["sim_time"]
         position = state["position"]
@@ -28,7 +31,7 @@ def main():
         vehicle.step_complete()
     
     path = np.stack(positions, axis=0)
-    np.save("nord.npy", path)
+    np.save("auto_raw.npy", path)
 
 if __name__ == "__main__":
     main()

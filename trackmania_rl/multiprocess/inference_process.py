@@ -48,7 +48,7 @@ def inference_process_fn(
     inferer.tau_epsilon_boltzmann = config_copy.tau_epsilon_boltzmann
     inferer.is_explo = False
 
-    zone_centers = get_vcp_centers_from_file(trajectory_path=base_dir / "maps" / "nord1.npy", config=config_copy)
+    zone_centers = get_vcp_centers_from_file(trajectory_path=base_dir / "maps" / "auto1.npy", config=config_copy)
 
     # ========================================================
     # Warmup pytorch

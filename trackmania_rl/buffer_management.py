@@ -69,13 +69,15 @@ def fill_buffer_from_rollout_with_n_steps_rule(
             else rollout_results["race_time"] - (n_frames - 2) * config_copy.ms_per_action
         )
         
+        vehicle_damage_increase = min((rollout_results["damages"][i] - rollout_results["damages"][i - 1]), config_copy.damage_tolerance)
+        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], config_copy.damage_tolerance) / (config_copy.damage_tolerance)
+        vehicle_on_track = float(rollout_results["wheels_off_track"][i] == 0)
+        vehicle_traction = 1 - min(max(0, rollout_results["tires_skid"][i] - 10), 20) / 20
+        
         progress_reward = (
             rollout_results["meters_advanced_along_centerline"][i] - rollout_results["meters_advanced_along_centerline"][i - 1]
         ) * config_copy.reward_per_m_advanced_along_centerline
         
-        vehicle_remaining_health = 1 - min(rollout_results["damages"][i], config_copy.damage_tolerance) / (config_copy.damage_tolerance)
-        vehicle_on_track = float(rollout_results["wheels_off_track"][i] == 0)
-        vehicle_traction = 1 - min(max(0, rollout_results["tires_skid"][i] - 10), 20) / 20
         if progress_reward > 0:
             progress_reward *= vehicle_on_track             # denial of reward if any wheel touching outside of track boundary
             progress_reward *= vehicle_traction             # penalize proportionally to the skid amount exceeding 10, up to 10+20
@@ -86,19 +88,18 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         if n_wheels_off_track > 0:
             reward_into[i] -= config_copy.off_track_penalty * min(n_wheels_off_track, 4.0) / 4.0
 
-        # Penalty for pressing throttle and brake together, scaled by brake temperature.
-        # 1 - |throttle - brake| is maximal when both pedals are fully pressed.
+        # Penalty for overlapping throttle and brake
         throttle = rollout_results["throttle"][i]
         brake = rollout_results["brake"][i]
         if throttle > 0 and brake > 0:
-            brake_temp_factor = min(
-                max(
-                    (rollout_results["brake_temperature"][i] - config_copy.brake_temp_ambient)
-                    / (config_copy.brake_temp_max - config_copy.brake_temp_ambient),
-                    0.0,
-                ),
-                1.0,
-            )
+            # brake_temp_factor = min(
+            #     max(
+            #         (rollout_results["brake_temperature"][i] - config_copy.brake_temp_ambient)
+            #         / (config_copy.brake_temp_max - config_copy.brake_temp_ambient),
+            #         0.0,
+            #     ),
+            #     1.0,
+            # )
             reward_into[i] -= (
                 config_copy.brake_throttle_overlap_penalty * (1 - abs(throttle - brake)) #* brake_temp_factor
             )
@@ -109,6 +110,8 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         if vehicle_remaining_health <= 0:
             reward_into[i] += config_copy.crashed_penalty
             n_crash_and_timeout_penalty_frames += 1
+        else:
+            reward_into[i] += config_copy.crashed_penalty * (vehicle_damage_increase / config_copy.damage_tolerance)
         
         if i < n_frames - 1:
             if config_copy.final_speed_reward_per_m_per_s != 0 and rollout_results["state_float"][i][58] > 0:

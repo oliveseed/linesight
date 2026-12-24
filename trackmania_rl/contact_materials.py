@@ -102,7 +102,7 @@ physics_behavior_fromint = {
     11: 4,
     12: 4,
     13: 1,  # rock
-    14: 4,
+    14: 4,  # dirt or grass
     15: 2,  # dirt
     16: 3,  # sand
     17: 4,
@@ -117,10 +117,10 @@ physics_behavior_fromint = {
     26: 4,
     27: 4,
     28: 4,
-    29: 4,
+    29: 4,  # curb
     30: 1,  # bricks
     31: 4,
 }
 
 # for racetracks
-forbidden_materials = [19, 20]
+forbidden_materials = [14, 16, 19, 20]

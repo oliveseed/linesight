@@ -1,4 +1,4 @@
-"""TCP bridge to the BeamNG vehicle extension, driven over the BeamNG MCP server.
+"""TCP bridge to the BeamNG vehicle extension, controlled by the user-mod GE bridge.
 
 The BeamNG side is a vehicle Lua extension (``beamng/linesightVehicle.lua``) that
 connects back to a TCP port opened here. Every 100 physics steps (50 ms at the
@@ -6,9 +6,11 @@ default 0.5 ms physics step) it streams one fixed-size state struct and blocks
 until this process sends the next action, which makes each action cover exactly
 100 physics steps.
 
-No ``beamngpy`` is required: vehicles are discovered and the extension is loaded
-through the MCP JSON-RPC bridge that ships with the beamng-game mod, which works
-on BeamNG.drive 0.40.x as well as on BeamNG.tech.
+No ``beamngpy`` is required: vehicle discovery and the connect/disconnect
+commands go through the ``linesightBridge`` global extension that lives in the
+BeamNG user mod. That extension exposes a small localhost JSON-lines control
+socket and an in-simulator ImGui menu. It replaces the MCP control plane; the
+legacy ``BeamNGMCP`` client below is kept only for benchmark/debug tooling.
 
 The decision tick is aligned on the global simulation step inside the extension,
 so all vehicles in a session block at the same physics tick and their
@@ -70,6 +72,8 @@ STATE_FIELDS = [
 STATE_STRUCT = struct.Struct("<" + "".join(fmt for _, fmt in STATE_FIELDS))
 
 DEFAULT_MCP_URL = "http://127.0.0.1:29292/mcp"
+DEFAULT_BRIDGE_HOST = "127.0.0.1"
+DEFAULT_BRIDGE_PORT = 29293
 DEFAULT_EXTENSION = "linesightVehicle"
 
 
@@ -82,15 +86,87 @@ class Message:
     STEP_COMPLETE = 100
 
 
+class BridgeError(RuntimeError):
+    """Raised when the BeamNG user-mod bridge cannot be reached or returns an error."""
+
+
+class BeamNGBridge:
+    """Line-delimited JSON control client for the in-game ``linesightBridge``.
+
+    The bridge extension listens on localhost and accepts short request/response
+    connections. This avoids MCP and beamngpy entirely while still allowing the
+    collector to discover vehicles and ask a vehicle VM to load/connect the
+    vehicle extension.
+    """
+
+    def __init__(self, host=DEFAULT_BRIDGE_HOST, port=DEFAULT_BRIDGE_PORT, timeout=5.0):
+        self.host = host
+        self.port = int(port)
+        self.timeout = timeout
+
+    def request(self, cmd, **arguments):
+        payload = {"cmd": cmd, **arguments}
+        body = json.dumps(payload).encode("utf-8") + b"\n"
+        try:
+            with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+                sock.settimeout(self.timeout)
+                sock.sendall(body)
+                raw = bytearray()
+                while b"\n" not in raw:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+        except OSError as exc:
+            raise BridgeError(
+                f"cannot reach Linesight BeamNG bridge at {self.host}:{self.port}: {exc} "
+                "(is the linesightBridge extension loaded in BeamNG?)"
+            ) from exc
+
+        line = bytes(raw).split(b"\n", 1)[0].strip()
+        if not line:
+            raise BridgeError(f"empty response from BeamNG bridge at {self.host}:{self.port}")
+        try:
+            response = json.loads(line.decode("utf-8", "replace"))
+        except json.JSONDecodeError as exc:
+            raise BridgeError(f"invalid bridge response: {line[:500]!r}") from exc
+        if not response.get("ok"):
+            raise BridgeError(str(response.get("error", "unknown bridge error")))
+        return response
+
+    def ping(self):
+        return self.request("ping")
+
+    def list_vehicles(self):
+        """Return the spawned vehicles, sorted by id (stable across reconnects)."""
+        vehicles = self.request("list_vehicles").get("vehicles", [])
+        return sorted(vehicles, key=lambda vehicle: int(vehicle["id"]))
+
+    def connect_vehicle(self, vehicle_id, port, extension_name=DEFAULT_EXTENSION):
+        return self.request(
+            "connect",
+            vehicle_id=int(vehicle_id),
+            port=int(port),
+            extension=extension_name,
+        )
+
+    def disconnect_vehicle(self, vehicle_id=None, all_vehicles=False, extension_name=DEFAULT_EXTENSION):
+        arguments = {"extension": extension_name}
+        if all_vehicles:
+            arguments["all"] = True
+        else:
+            arguments["vehicle_id"] = int(vehicle_id)
+        return self.request("disconnect", **arguments)
+
+
 class MCPError(RuntimeError):
     """Raised when the BeamNG MCP bridge cannot be reached or returns an error."""
 
 
 class BeamNGMCP:
-    """Minimal JSON-RPC client for the beamng-game MCP server.
+    """Legacy MCP JSON-RPC client retained for benchmark/debug scripts.
 
-    Only ``initialize``-less tool calls are used: the server accepts
-    ``tools/call`` directly, which keeps this dependency-free (stdlib urllib).
+    The normal Linesight interface no longer uses MCP; see ``BeamNGBridge``.
     """
 
     def __init__(self, url=DEFAULT_MCP_URL, timeout=20.0):
@@ -175,21 +251,31 @@ class VehicleInterface:
         PORT,
         vehicle_index=None,
         vehicle_id=None,
-        mcp_url=None,
+        bridge_host=None,
+        bridge_port=None,
         extension_name=None,
         connect_timeout_s=30.0,
     ):
         from config_files import config_copy
 
         base_port = getattr(config_copy, "base_tmi_port", 8478)
-        mcp_url = mcp_url or getattr(config_copy, "beamng_mcp_url", None) or DEFAULT_MCP_URL
+        bridge_host = (
+            bridge_host
+            or getattr(config_copy, "beamng_bridge_host", None)
+            or DEFAULT_BRIDGE_HOST
+        )
+        bridge_port = (
+            bridge_port
+            or getattr(config_copy, "beamng_bridge_port", None)
+            or DEFAULT_BRIDGE_PORT
+        )
         extension_name = (
             extension_name
             or getattr(config_copy, "beamng_vehicle_extension", None)
             or DEFAULT_EXTENSION
         )
 
-        self.mcp = BeamNGMCP(mcp_url)
+        self.bridge = BeamNGBridge(bridge_host, bridge_port)
         self.extension_name = extension_name
         self.vehicle_id = self._resolve_vehicle_id(PORT, base_port, vehicle_index, vehicle_id)
 
@@ -213,7 +299,7 @@ class VehicleInterface:
                 raise TimeoutError(
                     f"vehicle {self.vehicle_id} did not connect to port {PORT} within "
                     f"{connect_timeout_s:.0f}s (is the '{self.extension_name}' extension "
-                    f"installed in the BeamNG user folder?)"
+                    f"installed in the BeamNG user folder and the linesightBridge mod active?)"
                 ) from exc
         finally:
             self.server.close()
@@ -225,7 +311,7 @@ class VehicleInterface:
         if vehicle_id is not None:
             return int(vehicle_id)
         index = vehicle_index if vehicle_index is not None else port - base_port
-        vehicles = self.mcp.list_vehicles()
+        vehicles = self.bridge.list_vehicles()
         print(index, vehicles)
         if not 0 <= index < len(vehicles):
             raise RuntimeError(
@@ -235,28 +321,13 @@ class VehicleInterface:
         return int(vehicles[index]["id"])
 
     def _load_extension(self, port):
-        name = self.extension_name
-        # Reload from scratch so the extension always starts from a clean socket,
-        # then ask it to connect back to this collector.
-        code = f"""
-local ok, err = pcall(function()
-  if extensions.isExtensionLoaded('{name}') then
-    extensions.unload('{name}')
-  end
-  extensions.load('{name}')
-  local ext = _G['{name}'] or extensions['{name}']
-  if ext == nil then error("extension module '{name}' not found after load") end
-  if ext.connect == nil then error("extension '{name}' has no connect() function") end
-  local connected, cerr = ext.connect({int(port)})
-  if not connected then error("connect() failed: " .. tostring(cerr)) end
-end)
-return tostring(ok) .. ' ' .. tostring(err)
-"""
-        self.mcp.run_vehicle_lua(self.vehicle_id, code)
+        # The bridge extension reloads linesightVehicle from scratch so every
+        # collector starts from a clean socket, then tells it to connect here.
+        self.bridge.connect_vehicle(self.vehicle_id, port, self.extension_name)
 
     def get_visual_input(self, vis_type="color"):
         raise NotImplementedError(
-            "camera frames are not available over the MCP bridge; "
+            "camera frames are not available over the Linesight bridge; "
             "the BeamNG policy is visionless"
         )
 
@@ -300,6 +371,10 @@ return tostring(ok) .. ' ' .. tostring(err)
         try:
             self.sock.close()
         except OSError:
+            pass
+        try:
+            self.bridge.disconnect_vehicle(self.vehicle_id, extension_name=self.extension_name)
+        except BridgeError:
             pass
 
     def _recv_exact(self, n):

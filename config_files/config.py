@@ -32,8 +32,8 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "nord1_sbtrackday_visionless1"
-# running_speed = 80
+run_name = "auto1_sbtrackday_visionless2"
+centerline_path = "maps/auto1.npy"
 
 tm_engine_step_per_action = 100
 ms_per_tm_engine_step = 0.5
@@ -86,16 +86,12 @@ engineered_close_to_vcp_reward_schedule = [
 
 n_steps = 3
 constant_reward_per_ms = -6 / 5000
-reward_per_m_advanced_along_centerline = 5 / 500
+reward_per_m_advanced_along_centerline = 7.5 / 500
 off_track_penalty = 0.05
-damage_tolerance = 500
+damage_tolerance = 100
 crashed_penalty = -1
-
-# Penalty for pressing throttle and brake at the same time, scaled by brake temperature.
-# Applied only when both pedals are nonzero, per frame:
-#   brake_throttle_overlap_penalty * (1 - |throttle - brake|)
-#   * clip((brake_temp - brake_temp_ambient) / (brake_temp_max - brake_temp_ambient), 0, 1)
 brake_throttle_overlap_penalty = 0.01
+
 brake_temp_ambient = 20  # brake surface temperature when cold (C)
 brake_temp_max = 500  # brake surface temperature at which the penalty saturates (C)
 
@@ -119,9 +115,6 @@ float_hidden_dim = 256
 conv_head_output_dim = 5632 if use_vision else 0
 dense_hidden_dimension = 1024
 
-# Sequence encoders. The 40 upcoming centerline points are a sequence, and so is
-# the history of previous actions. These are encoded explicitly instead of being
-# flattened into the scalar MLP.
 track_encoder_hidden_dim = 64
 track_encoder_output_dim = 128
 action_encoder_hidden_dim = 16
@@ -143,6 +136,7 @@ memory_size_schedule = [
     (0, (50_000, 20_000)),
     (5_000_000 * global_schedule_speed, (100_000, 75_000)),
     (7_000_000 * global_schedule_speed, (200_000, 150_000)),
+    (15_000_000 * global_schedule_speed, (500_000, 250_000)),
 ]
 lr_schedule = [
     (0, 1e-3),
@@ -184,7 +178,7 @@ number_memories_trained_on_between_target_network_updates = 2048
 soft_update_tau = 0.02
 
 distance_between_checkpoints = 0.5
-road_width = 90  ## a little bit of margin, could be closer to 24 probably ? Don't take risks there are curvy roads
+road_width = 45  ## a little bit of margin, could be closer to 24 probably ? Don't take risks there are curvy roads
 max_allowable_distance_to_virtual_checkpoint = np.sqrt((distance_between_checkpoints / 2) ** 2 + (road_width / 2) ** 2)
 
 timeout_during_run_ms = 10_100
