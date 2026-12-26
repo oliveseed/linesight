@@ -37,6 +37,10 @@ import torch.multiprocessing as mp
 from art import tprint
 
 from config_files import config_copy
+from trackmania_rl.multiprocess.shared_vehicle_state import (
+    SharedVehicleState,
+    create_shared_vehicle_state_buffer,
+)
 from trackmania_rl.utilities import set_random_seed
 
 # noinspection PyUnresolvedReferences
@@ -67,6 +71,7 @@ def worker_fn(
     counter_lock,
     map_path: Path,
     weights_filename: str,
+    shared_vehicle_states=None,
 ):
     import numpy as np
 
@@ -76,11 +81,16 @@ def worker_fn(
 
     set_random_seed(process_number)
 
+    vehicle_states = (
+        SharedVehicleState(shared_vehicle_states, process_number) if shared_vehicle_states is not None else None
+    )
+
     tmi = game_instance_manager.GameInstanceManager(
         game_spawning_lock=game_spawning_lock,
         max_overall_duration_ms=config_copy.cutoff_rollout_if_race_not_finished_within_duration_ms,
         max_minirace_duration_ms=config_copy.cutoff_rollout_if_no_vcp_passed_within_duration_ms,
         tmi_port=tmi_port,
+        vehicle_states=vehicle_states,
     )
 
     inference_network, _ = iqn.make_untrained_iqn_network(config_copy.use_jit, is_inference=True)
@@ -235,6 +245,7 @@ if __name__ == "__main__":
     game_spawning_lock = mp.Lock()
     rollout_counter = mp.Value("i", 0)
     counter_lock = mp.Lock()
+    shared_vehicle_states = create_shared_vehicle_state_buffer(args.num_workers)
 
     collector_processes = [
         mp.Process(
@@ -251,6 +262,7 @@ if __name__ == "__main__":
                 counter_lock,
                 args.map,
                 args.weights,
+                shared_vehicle_states,
             ),
         )
         for process_number in range(args.num_workers)

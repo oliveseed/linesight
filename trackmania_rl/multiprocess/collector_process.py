@@ -14,6 +14,7 @@ from torch import multiprocessing as mp
 from config_files import config_copy
 from trackmania_rl import utilities
 from trackmania_rl.agents import iqn as iqn
+from trackmania_rl.multiprocess.shared_vehicle_state import SharedVehicleState
 from trackmania_rl.utilities import set_random_seed
 
 
@@ -27,12 +28,17 @@ def collector_process_fn(
     save_dir: Path,
     tmi_port: int,
     process_number: int,
+    shared_vehicle_states=None,
 ):
     from trackmania_rl.map_loader import analyze_map_cycle, load_next_map_zone_centers
     from trackmania_rl.bng_trajectory import get_vcp_centers_from_file
     from trackmania_rl.tmi_interaction import game_instance_manager
 
     set_random_seed(process_number)
+
+    vehicle_states = (
+        SharedVehicleState(shared_vehicle_states, process_number) if shared_vehicle_states is not None else None
+    )
 
     tmi = game_instance_manager.GameInstanceManager(
         game_spawning_lock=game_spawning_lock,
@@ -41,6 +47,7 @@ def collector_process_fn(
         max_overall_duration_ms=config_copy.cutoff_rollout_if_race_not_finished_within_duration_ms,
         max_minirace_duration_ms=config_copy.cutoff_rollout_if_no_vcp_passed_within_duration_ms,
         tmi_port=tmi_port,
+        vehicle_states=vehicle_states,
     )
 
     inference_network, uncompiled_inference_network = iqn.make_untrained_iqn_network(config_copy.use_jit, is_inference=True)

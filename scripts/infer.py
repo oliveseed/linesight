@@ -36,6 +36,7 @@ from art import tprint
 
 from config_files import config_copy
 from trackmania_rl.multiprocess.inference_process import inference_process_fn
+from trackmania_rl.multiprocess.shared_vehicle_state import create_shared_vehicle_state_buffer
 from trackmania_rl.utilities import set_random_seed
 
 # noinspection PyUnresolvedReferences
@@ -79,6 +80,8 @@ if __name__ == "__main__":
     print("Inference is starting!")
 
     game_spawning_lock = mp.Lock()
+    num_collectors = 2#range(config_copy.gpu_collectors_count)
+    shared_vehicle_states = create_shared_vehicle_state_buffer(num_collectors)
 
     collector_processes = [
         mp.Process(
@@ -89,9 +92,10 @@ if __name__ == "__main__":
                 save_dir,
                 config_copy.base_tmi_port + process_number,
                 process_number,
+                shared_vehicle_states,
             ),
         )
-        for process_number in range(2)#range(config_copy.gpu_collectors_count)
+        for process_number in range(num_collectors)
     ]
     for collector_process in collector_processes:
         collector_process.start()

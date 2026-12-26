@@ -34,6 +34,7 @@ class GameInstanceManager:
         max_overall_duration_ms=2000,
         max_minirace_duration_ms=2000,
         tmi_port=None,
+        vehicle_states=None,
     ):
         self.iface = None
         self.max_overall_duration_ms = max_overall_duration_ms
@@ -41,6 +42,8 @@ class GameInstanceManager:
         self.tmi_port = tmi_port
         self.game_spawning_lock = game_spawning_lock
         self.last_rollout_crashed = False
+        self.vehicle_states = vehicle_states
+        self.other_vehicle_states = None
         self._fake_vehicle_proc = None
         self._base_dir = Path(__file__).resolve().parents[2]
 
@@ -374,6 +377,13 @@ class GameInstanceManager:
 
             this_rollout_is_finished = False
             while not this_rollout_is_finished:
+                if self.vehicle_states is not None:
+                    # Publish this step's state and expose the other collectors'
+                    # latest slots as (n - 1, 6) [x, y, z, vx, vy, vz]; not consumed yet.
+                    self.vehicle_states.publish(state["position"], state["velocity"])
+                    self.other_vehicle_states = self.vehicle_states.read_others()
+                    print(self.other_vehicle_states)
+
                 position = np.asarray(state["position"], dtype=np.float32)
                 current_zone_idx = update_current_zone_idx(
                     current_zone_idx,

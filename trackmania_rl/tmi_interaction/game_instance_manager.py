@@ -36,6 +36,7 @@ class GameInstanceManager:
         max_overall_duration_ms=2000,
         max_minirace_duration_ms=2000,
         tmi_port=None,
+        vehicle_states=None,
     ):
         self.iface = None
         # self.running_speed = running_speed
@@ -45,6 +46,8 @@ class GameInstanceManager:
         self.tmi_port = tmi_port
         self.game_spawning_lock = game_spawning_lock
         self.last_rollout_crashed = False
+        self.vehicle_states = vehicle_states
+        self.other_vehicle_states = None
         self._fake_vehicle_proc = None
         self._base_dir = Path(__file__).resolve().parents[2]
 
@@ -414,6 +417,12 @@ class GameInstanceManager:
 
             this_rollout_is_finished = False
             while not this_rollout_is_finished:
+                if self.vehicle_states is not None:
+                    # Publish this step's state and expose the other collectors'
+                    # latest slots as (n - 1, 6) [x, y, z, vx, vy, vz]; not consumed yet.
+                    self.vehicle_states.publish(state["position"], state["velocity"])
+                    self.other_vehicle_states = self.vehicle_states.read_others()
+
                 if n_th_action_we_compute > 0 and n_th_action_we_compute % config_copy.update_inference_network_every_n_actions == 0:
                     if update_network is not None:
                         update_network()
@@ -578,6 +587,11 @@ class GameInstanceManager:
                 end_race_stats["race_finished"] = False
                 end_race_stats["race_time"] = config_copy.cutoff_rollout_if_race_not_finished_within_duration_ms
                 end_race_stats["race_time_for_ratio"] = max(race_time_ms, 1)
+
+            if rollout_results["furthest_zone_idx"] == start_zone_idx:
+                print("vehicle did not advance, dumping rollout for debug:")
+                print(rollout_results)
+                # self.last_rollout_crashed = True
 
             # Ensure starting-frame q-values exist even for zero-length edge cases.
             if "value_starting_frame" not in end_race_stats:

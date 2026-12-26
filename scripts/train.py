@@ -53,6 +53,7 @@ from config_files import config_copy
 from trackmania_rl.agents.iqn import make_untrained_iqn_network
 from trackmania_rl.multiprocess.collector_process import collector_process_fn
 from trackmania_rl.multiprocess.learner_process import learner_process_fn
+from trackmania_rl.multiprocess.shared_vehicle_state import create_shared_vehicle_state_buffer
 from trackmania_rl.utilities import set_random_seed
 
 # noinspection PyUnresolvedReferences
@@ -109,6 +110,7 @@ if __name__ == "__main__":
     # Prepare multi process utilities
     shared_steps = mp.Value(ctypes.c_int64)
     shared_steps.value = 0
+    shared_vehicle_states = create_shared_vehicle_state_buffer(config_copy.gpu_collectors_count)
     rollout_queues = [mp.Queue(config_copy.max_rollout_queue_size) for _ in range(config_copy.gpu_collectors_count)]
     shared_network_lock = Lock()
     game_spawning_lock = Lock()
@@ -129,6 +131,7 @@ if __name__ == "__main__":
                 save_dir,
                 config_copy.base_tmi_port + process_number,
                 process_number,
+                shared_vehicle_states,
             ),
         )
         for rollout_queue, process_number in zip(rollout_queues, range(config_copy.gpu_collectors_count))
