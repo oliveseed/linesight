@@ -85,8 +85,26 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         reward_into[i] += progress_reward
 
         n_wheels_off_track = float(rollout_results["wheels_off_track"][i])
+        other_advancement_counts = rollout_results.get("other_vehicles_advancement_count")
+        if other_advancement_counts is not None and other_advancement_counts[i] > 0:
+            self_advancement = (
+                rollout_results["meters_advanced_along_centerline"][i]
+                - rollout_results["meters_advanced_along_centerline"][i - 1]
+            )
+            mean_other_advancement = rollout_results["other_vehicles_mean_advancement"][i]
+            relative_reward = config_copy.relative_advancement_reward_per_m * (
+                self_advancement - mean_other_advancement
+            )
+            if relative_reward > 0 and n_wheels_off_track > 0:
+                relative_reward = 0.0
+            reward_into[i] += relative_reward
+
         if n_wheels_off_track > 0:
             reward_into[i] -= config_copy.off_track_penalty * min(n_wheels_off_track, 4.0) / 4.0
+
+        overlaps_other_vehicle = rollout_results.get("overlaps_other_vehicle")
+        if overlaps_other_vehicle is not None and overlaps_other_vehicle[i]:
+            reward_into[i] -= config_copy.vehicle_overlap_penalty
 
         # Penalty for overlapping throttle and brake
         throttle = rollout_results["throttle"][i]

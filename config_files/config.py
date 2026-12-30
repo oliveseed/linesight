@@ -32,7 +32,7 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "auto1_sbtrackday_visionless2"
+run_name = "auto1_sbtrackday_radar_test4"
 centerline_path = "maps/auto1.npy"
 
 tm_engine_step_per_action = 100
@@ -40,12 +40,21 @@ ms_per_tm_engine_step = 0.5
 ms_per_action = 50 # ms_per_tm_engine_step * tm_engine_step_per_action
 n_zone_centers_in_inputs = 40
 one_every_n_zone_centers_in_inputs = 20
+n_other_vehicles_in_inputs = 4  # 2 nearest in front + 2 nearest behind
+other_vehicle_zone_range = 200  # in-zone range around the observing vehicle (~100 m with 0.5 m VCP spacing)
 n_zone_centers_extrapolate_after_end_of_map = 1000
 n_zone_centers_extrapolate_before_start_of_map = 20
 n_prev_actions_in_inputs = 4
 n_contact_material_physics_behavior_types = 4  # See contact_materials.py
 cutoff_rollout_if_race_not_finished_within_duration_ms = 600_000
 cutoff_rollout_if_no_vcp_passed_within_duration_ms = 2_000
+
+# Rollout start zone mixture: 75% at the beginning, 12.5% uniformly random,
+# and 12.5% m zones ahead of a random active other vehicle (falling back to a
+# random zone when no other agent has published a position).
+probability_to_start_at_beginning = 0.625
+probability_to_start_at_random_zone = 0.25
+start_ahead_of_agent_zones = 100  # m zones (~50 m at 0.5 m VCP spacing)
 
 temporal_mini_race_duration_ms = 7000
 temporal_mini_race_duration_actions = temporal_mini_race_duration_ms // ms_per_action
@@ -87,7 +96,16 @@ engineered_close_to_vcp_reward_schedule = [
 n_steps = 3
 constant_reward_per_ms = -6 / 5000
 reward_per_m_advanced_along_centerline = 7.5 / 500
+# Reward/penalty when advancing faster/slower than the average of the in-range
+# other vehicles. Same scale as ordinary progress reward by default.
+relative_advancement_reward_per_m = reward_per_m_advanced_along_centerline
 off_track_penalty = 0.05
+# Oriented bounding rectangle of each vehicle on the XY-plane, in meters.
+vehicle_width = 1.95
+vehicle_length = 4.35
+# Constant penalty subtracted per step while the vehicle's rectangle overlaps
+# any other agent's rectangle.
+vehicle_overlap_penalty = 0.1
 damage_tolerance = 100
 crashed_penalty = -1
 brake_throttle_overlap_penalty = 0.01
@@ -102,13 +120,26 @@ brake_temp_max = 500  # brake surface temperature at which the penalty saturates
 #   [angular velocity (3), velocity (3), world-up in car frame (3)]
 #   [n_zone_centers_in_inputs x 3 upcoming centerline points, in car frame]
 #   [finish distance, distance to centerline]
+#   [n_other_vehicles_in_inputs x 6 in-range other vehicles: nearest half in
+#    front and nearest half behind, sorted by zone index: relative position
+#    (right, forward, up) then relative velocity (right, forward, up) in the
+#    observing car's frame; missing slots are zero]
 n_prev_action_flags_in_inputs = 5  # increase_throttle, increase_brake, left, right, center
+n_other_vehicle_features_per_vehicle = 6  # relative position xyz + relative velocity xyz
+n_features_other_vehicles = n_other_vehicles_in_inputs * n_other_vehicle_features_per_vehicle
 n_engine_features_per_frame = 4 + 4 + 4 + 4 + 4 * n_contact_material_physics_behavior_types
 n_features_before_zone_centers = (
     1 + n_prev_action_flags_in_inputs * n_prev_actions_in_inputs + n_engine_features_per_frame + 3 + 3 + 3
 )
-float_input_dim = n_features_before_zone_centers + 3 * n_zone_centers_in_inputs + 2
-assert float_input_dim == 184, f"unexpected float_input_dim {float_input_dim}"
+other_vehicles_start = n_features_before_zone_centers + 3 * n_zone_centers_in_inputs + 2
+float_input_dim = other_vehicles_start + n_features_other_vehicles
+assert float_input_dim == 208, f"unexpected float_input_dim {float_input_dim}"
+assert len(float_inputs_mean) == float_input_dim, (
+    f"float_inputs_mean has {len(float_inputs_mean)} entries, expected {float_input_dim}"
+)
+assert len(float_inputs_std) == float_input_dim, (
+    f"float_inputs_std has {len(float_inputs_std)} entries, expected {float_input_dim}"
+)
 
 float_hidden_dim = 256
 # 0 disables the conv head entirely when use_vision is False.

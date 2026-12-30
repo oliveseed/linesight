@@ -40,6 +40,9 @@ class IQN_Network(torch.nn.Module):
         action_encoder_hidden_dim: int,
         action_encoder_output_dim: int,
         raw_input_skip_dim: int,
+        other_vehicles_start: Optional[int] = None,
+        n_other_vehicles: int = 0,
+        other_vehicle_state_dim: int = 6,
     ):
         super().__init__()
         self.iqn_embedding_dimension = iqn_embedding_dimension
@@ -54,8 +57,18 @@ class IQN_Network(torch.nn.Module):
         self.n_zone_centers = n_zone_centers
         self.n_prev_actions = n_prev_actions
         self.n_prev_action_flags = n_prev_action_flags
+        self.n_other_vehicles = int(n_other_vehicles)
+        self.other_vehicle_state_dim = int(other_vehicle_state_dim)
+        self.other_vehicles_dim = self.n_other_vehicles * self.other_vehicle_state_dim
+        self.other_vehicles_start = (
+            int(other_vehicles_start)
+            if other_vehicles_start is not None
+            else float_inputs_dim - self.other_vehicles_dim
+        )
         assert self.prev_actions_end <= self.scalar_inputs_dim <= self.zone_centers_start
         assert self.zone_centers_end <= float_inputs_dim
+        assert self.other_vehicles_start >= 0
+        assert self.other_vehicles_start + self.other_vehicles_dim <= float_inputs_dim
         assert conv_head_output_dim % 2 == 0 or conv_head_output_dim == 0
 
         self.use_vision = conv_head_output_dim > 0
@@ -78,10 +91,10 @@ class IQN_Network(torch.nn.Module):
             # Kept as an identity so the scripted module always has the attribute.
             self.img_head = torch.nn.Identity()
 
-        # Scalar state: temporal horizon, controls, car state and the 3 vectors
-        # that describe the car in its own frame.
+        # Scalar state: temporal horizon, controls, car state, the 3 vectors
+        # that describe the car in its own frame and the other-vehicle block.
         self.scalar_encoder = torch.nn.Sequential(
-            torch.nn.Linear(scalar_inputs_dim, float_hidden_dim),
+            torch.nn.Linear(scalar_inputs_dim + self.other_vehicles_dim, float_hidden_dim),
             activation_function(inplace=True),
             torch.nn.Linear(float_hidden_dim, float_hidden_dim),
             activation_function(inplace=True),
@@ -251,7 +264,13 @@ class IQN_Network(torch.nn.Module):
         batch_size = img.shape[0]
         normalized_inputs = (float_inputs - self.float_inputs_mean) / self.float_inputs_std
 
-        scalar_features = self.scalar_encoder(normalized_inputs.narrow(1, 0, self.scalar_inputs_dim))
+        scalar_inputs = normalized_inputs.narrow(1, 0, self.scalar_inputs_dim)
+        if self.other_vehicles_dim > 0:
+            other_vehicle_inputs = normalized_inputs.narrow(
+                1, self.other_vehicles_start, self.other_vehicles_dim
+            )
+            scalar_inputs = torch.cat((scalar_inputs, other_vehicle_inputs), dim=1)
+        scalar_features = self.scalar_encoder(scalar_inputs)
         raw_skip_features = self.raw_skip(normalized_inputs)
 
         previous_actions = float_inputs.narrow(
@@ -619,6 +638,9 @@ def make_untrained_iqn_network(jit: bool, is_inference: bool) -> Tuple[IQN_Netwo
         action_encoder_hidden_dim=config_copy.action_encoder_hidden_dim,
         action_encoder_output_dim=config_copy.action_encoder_output_dim,
         raw_input_skip_dim=config_copy.raw_input_skip_dim,
+        other_vehicles_start=config_copy.other_vehicles_start,
+        n_other_vehicles=config_copy.n_other_vehicles_in_inputs,
+        other_vehicle_state_dim=config_copy.n_other_vehicle_features_per_vehicle,
     )
     if jit:
         if config_copy.is_linux:

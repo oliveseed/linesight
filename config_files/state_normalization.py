@@ -76,6 +76,13 @@ float_inputs_mean = np.array(
         # ==================== END   40 CP =====================
         0,  # margin_to_announce_finish_meters
         0,  # distance from centerline
+        # ==================== BEGIN 4 OTHER VEHICLES =====================
+        # Per vehicle: relative position (right, forward, up), relative velocity (right, forward, up)
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        # ==================== END   4 OTHER VEHICLES =====================
     ]
 )
 
@@ -155,5 +162,12 @@ float_inputs_std = np.array(
         # ==================== END   40 CP =====================
         1,  # margin_to_announce_finish_meters / 2
         4,  # distance from centerline
+        # ==================== BEGIN 4 OTHER VEHICLES =====================
+        # Per vehicle: relative position (right, forward, up), relative velocity (right, forward, up)
+        20.0, 20.0, 5.0, 10.0, 20.0, 5.0,
+        20.0, 20.0, 5.0, 10.0, 20.0, 5.0,
+        20.0, 20.0, 5.0, 10.0, 20.0, 5.0,
+        20.0, 20.0, 5.0, 10.0, 20.0, 5.0,
+        # ==================== END   4 OTHER VEHICLES =====================
     ]
 )

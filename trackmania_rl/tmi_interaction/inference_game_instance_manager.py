@@ -22,6 +22,7 @@ from trackmania_rl.bng_trajectory import (
     update_current_zone_idx,
 )
 from trackmania_rl.tmi_interaction.bng_interface import VehicleInterface
+from trackmania_rl.tmi_interaction.other_vehicles import build_other_vehicle_features
 from trackmania_rl import contact_materials
 
 
@@ -139,18 +140,33 @@ class GameInstanceManager:
         distance_since_track_begin: float,
         distance_from_start_track_to_prev_zone_transition: npt.NDArray,
         actions: list,
+        other_vehicle_features: npt.NDArray | None = None,
     ) -> npt.NDArray:
         """Build the float feature vector.
 
         Layout mirrors the original Trackmania features so buffer_management
         hard-coded indices (velocity @ 56:59, current VCP @ 62:65, …) stay valid.
         Missing sensors are filled with placeholders for easy later restoration.
+        The trailing block contains zero-padded in-range other-vehicle states.
         """
         position = np.asarray(state["position"], dtype=np.float32)
         velocity = np.asarray(state["velocity"], dtype=np.float32)
         angular_velocity = np.asarray(state["angular_velocity"], dtype=np.float32)
         R = self._orientation_matrix(state)  # car→world
         R_inv = R.T  # world→car
+
+        if other_vehicle_features is None:
+            other_vehicle_features = build_other_vehicle_features(
+                self.other_vehicle_states,
+                position,
+                velocity,
+                R_inv,
+                current_zone_idx,
+                config_copy.n_other_vehicles_in_inputs,
+                config_copy.other_vehicle_zone_range,
+            )
+        else:
+            other_vehicle_features = np.asarray(other_vehicle_features, dtype=np.float32)
 
         state_zone_center_coordinates_in_car_reference_system = R_inv.dot(
             (
@@ -251,8 +267,10 @@ class GameInstanceManager:
                 # ),
                 0,
                 distance_to_centerline,
+                other_vehicle_features.ravel(),
             )
         ).astype(np.float32)
+        assert floats.size == config_copy.float_input_dim
         return floats
 
     def _meters_along_centerline(
@@ -377,13 +395,6 @@ class GameInstanceManager:
 
             this_rollout_is_finished = False
             while not this_rollout_is_finished:
-                if self.vehicle_states is not None:
-                    # Publish this step's state and expose the other collectors'
-                    # latest slots as (n - 1, 6) [x, y, z, vx, vy, vz]; not consumed yet.
-                    self.vehicle_states.publish(state["position"], state["velocity"])
-                    self.other_vehicle_states = self.vehicle_states.read_others()
-                    print(self.other_vehicle_states)
-
                 position = np.asarray(state["position"], dtype=np.float32)
                 current_zone_idx = update_current_zone_idx(
                     current_zone_idx,
@@ -410,6 +421,20 @@ class GameInstanceManager:
                 )
 
                 wheels_off_track = [whl in contact_materials.forbidden_materials for whl in state["materials"]]
+
+                if self.vehicle_states is not None:
+                    self.vehicle_states.publish(
+                        position,
+                        np.asarray(state["velocity"], dtype=np.float32),
+                        zone_idx=current_zone_idx,
+                        distance_along_centerline=distance_since_track_begin,
+                        sim_time=float(state["sim_time"]),
+                        off_track=any(wheels_off_track),
+                        forward=np.asarray(state["forward_vector"], dtype=np.float32),
+                    )
+                    self.other_vehicle_states = self.vehicle_states.read_others_full()
+                else:
+                    self.other_vehicle_states = None
 
                 floats = self._build_float_inputs(
                     state,
@@ -466,6 +491,9 @@ class GameInstanceManager:
             truncation_reason = "error"
             self.last_rollout_crashed = True
             self.iface = None
+        finally:
+            if self.vehicle_states is not None:
+                self.vehicle_states.clear()
 
         result = {
             "start_zone_idx": int(start_zone_idx),

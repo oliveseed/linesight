@@ -254,8 +254,9 @@ def copy_configuration_file():
 def build_float_labels(config):
     """Name every element of the float feature vector, mirroring _build_float_inputs."""
     labels = ["temporal_mini_race (placeholder)"]
+    prev_action_flags = ("increase_throttle", "increase_brake", "left", "right", "center")
     for k in range(config.n_prev_actions_in_inputs):
-        for name in ("increase_throttle", "increase_brake", "reset_throttle", "reset_brake", "left", "right", "center"):
+        for name in prev_action_flags:
             labels.append(f"prev_action[{k}].{name}")
     labels += ["throttle", "brake", "steering", "damage_overall"]
     labels += ["slip_fl", "slip_fr", "slip_rl", "slip_rr"]
@@ -277,8 +278,17 @@ def build_float_labels(config):
             labels.append(f"zone_center[{offset_m:.1f}m].{axis}")
 
     labels += ["finish_distance_m", "is_freewheeling"]
-    # assert len(labels) == config.float_input_dim, f"label count {len(labels)} != float_input_dim {config.float_input_dim}"
-    assert len(labels) == 199, f"label count {len(labels)} != float_input_dim {199}"
+    for k in range(config.n_other_vehicles_in_inputs):
+        for name in (
+            "rel_pos_right",
+            "rel_pos_forward",
+            "rel_pos_up",
+            "rel_vel_right",
+            "rel_vel_forward",
+            "rel_vel_up",
+        ):
+            labels.append(f"other_vehicle[{k}].{name}")
+    assert len(labels) == config.float_input_dim, f"label count {len(labels)} != float_input_dim {config.float_input_dim}"
     return labels, zone_start_idx
 
 

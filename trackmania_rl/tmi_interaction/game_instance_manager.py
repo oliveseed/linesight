@@ -22,6 +22,12 @@ from trackmania_rl.bng_trajectory import (
     update_current_zone_idx,
 )
 from trackmania_rl.tmi_interaction.bngpy_interface import VehicleInterface
+from trackmania_rl.multiprocess.shared_vehicle_state import ZONE_IDX_COLUMN
+from trackmania_rl.tmi_interaction.other_vehicles import (
+    OtherVehicleTracker,
+    any_vehicle_overlap,
+    build_other_vehicle_features,
+)
 from trackmania_rl import contact_materials
 
 
@@ -48,6 +54,7 @@ class GameInstanceManager:
         self.last_rollout_crashed = False
         self.vehicle_states = vehicle_states
         self.other_vehicle_states = None
+        self._other_vehicle_tracker = OtherVehicleTracker(config_copy.n_other_vehicles_in_inputs)
         self._fake_vehicle_proc = None
         self._base_dir = Path(__file__).resolve().parents[2]
 
@@ -136,6 +143,38 @@ class GameInstanceManager:
         angle = -np.arctan2(dx, -dy)
         self.iface.reset_and_teleport(list(target_zone), [0, 0, angle])
 
+    def _other_agent_zone_indices(self) -> list[int]:
+        if self.vehicle_states is None:
+            return []
+        rows = np.asarray(self.vehicle_states.read_others_full(), dtype=np.float32)
+        if rows.ndim != 2 or rows.shape[0] == 0 or rows.shape[1] <= ZONE_IDX_COLUMN:
+            return []
+        zones = []
+        for row in rows:
+            required_columns = min(rows.shape[1], ZONE_IDX_COLUMN + 3)
+            if not np.all(np.isfinite(row[:required_columns])):
+                continue
+            zones.append(int(round(float(row[ZONE_IDX_COLUMN]))))
+        return zones
+
+    def _choose_rollout_start_zone(self, first_zone_idx: int, finish_idx: int) -> tuple[int, bool]:
+        max_start_zone_exclusive = finish_idx - 40
+        roll = np.random.rand()
+        if roll < config_copy.probability_to_start_at_beginning:
+            return first_zone_idx, True
+        if roll < config_copy.probability_to_start_at_beginning + config_copy.probability_to_start_at_random_zone:
+            return int(np.random.randint(first_zone_idx, max_start_zone_exclusive)), False
+
+        other_zones = self._other_agent_zone_indices()
+        if other_zones:
+            anchor_zone = other_zones[int(np.random.randint(len(other_zones)))]
+            start_zone = anchor_zone + int(config_copy.start_ahead_of_agent_zones)
+            return int(np.clip(start_zone, first_zone_idx, max_start_zone_exclusive - 1)), False
+
+        # No other active agent is available (e.g. the first rollout or a
+        # single-collector run): fall back to a uniformly random start zone.
+        return int(np.random.randint(first_zone_idx, max_start_zone_exclusive)), False
+
     def _build_float_inputs(
         self,
         state: Dict,
@@ -145,18 +184,33 @@ class GameInstanceManager:
         distance_since_track_begin: float,
         distance_from_start_track_to_prev_zone_transition: npt.NDArray,
         rollout_results: Dict,
+        other_vehicle_features: npt.NDArray | None = None,
     ) -> npt.NDArray:
         """Build the float feature vector.
 
         Layout mirrors the original Trackmania features so buffer_management
         hard-coded indices (velocity @ 56:59, current VCP @ 62:65, …) stay valid.
         Missing sensors are filled with placeholders for easy later restoration.
+        The trailing block contains zero-padded in-range other-vehicle states.
         """
         position = np.asarray(state["position"], dtype=np.float32)
         velocity = np.asarray(state["velocity"], dtype=np.float32)
         angular_velocity = np.asarray(state["angular_velocity"], dtype=np.float32)
         R = self._orientation_matrix(state)  # car→world
         R_inv = R.T  # world→car
+
+        if other_vehicle_features is None:
+            other_vehicle_features = build_other_vehicle_features(
+                self.other_vehicle_states,
+                position,
+                velocity,
+                R_inv,
+                current_zone_idx,
+                config_copy.n_other_vehicles_in_inputs,
+                config_copy.other_vehicle_zone_range,
+            )
+        else:
+            other_vehicle_features = np.asarray(other_vehicle_features, dtype=np.float32)
 
         state_zone_center_coordinates_in_car_reference_system = R_inv.dot(
             (
@@ -254,8 +308,10 @@ class GameInstanceManager:
                 # ),
                 0,
                 distance_to_centerline,#is_freewheeling,
+                other_vehicle_features.ravel(),
             )
         ).astype(np.float32)
+        assert floats.size == config_copy.float_input_dim
         return floats
 
     def _meters_along_centerline(
@@ -381,17 +437,18 @@ class GameInstanceManager:
             "throttle": [],
             "brake": [],
             "brake_temperature": [],
+            "other_vehicles_mean_advancement": [],
+            "other_vehicles_advancement_count": [],
+            "other_vehicles_in_range_count": [],
+            "overlaps_other_vehicle": [],
             "furthest_zone_idx": 0,
         }
 
-        if np.random.rand() < 0.75:
-            start_zone_idx = first_zone_idx
-            end_race_stats["is_start_at_beginning"] = True
-        else:
-            start_zone_idx = np.random.randint(first_zone_idx, finish_idx - 40)
-            end_race_stats["is_start_at_beginning"] = False
+        start_zone_idx, is_start_at_beginning = self._choose_rollout_start_zone(first_zone_idx, finish_idx)
+        end_race_stats["is_start_at_beginning"] = is_start_at_beginning
         
         self.last_rollout_crashed = False
+        self._other_vehicle_tracker.reset()
         current_zone_idx = start_zone_idx#first_zone_idx
         last_progress_improvement_ms = 0
         n_th_action_we_compute = 0
@@ -417,12 +474,6 @@ class GameInstanceManager:
 
             this_rollout_is_finished = False
             while not this_rollout_is_finished:
-                if self.vehicle_states is not None:
-                    # Publish this step's state and expose the other collectors'
-                    # latest slots as (n - 1, 6) [x, y, z, vx, vy, vz]; not consumed yet.
-                    self.vehicle_states.publish(state["position"], state["velocity"])
-                    self.other_vehicle_states = self.vehicle_states.read_others()
-
                 if n_th_action_we_compute > 0 and n_th_action_we_compute % config_copy.update_inference_network_every_n_actions == 0:
                     if update_network is not None:
                         update_network()
@@ -453,7 +504,41 @@ class GameInstanceManager:
                     normalized_vector_along_track_axis,
                 )
 
+                velocity = np.asarray(state["velocity"], dtype=np.float32)
+                forward = np.asarray(state["forward_vector"], dtype=np.float32)
                 wheels_off_track = [whl in contact_materials.forbidden_materials for whl in state["materials"]]
+                if self.vehicle_states is not None:
+                    self.vehicle_states.publish(
+                        position,
+                        velocity,
+                        zone_idx=current_zone_idx,
+                        distance_along_centerline=distance_since_track_begin,
+                        sim_time=float(state["sim_time"]),
+                        off_track=any(wheels_off_track),
+                        forward=forward,
+                    )
+                    self.other_vehicle_states = self.vehicle_states.read_others_full()
+                else:
+                    self.other_vehicle_states = None
+
+                overlaps_other_vehicle = any_vehicle_overlap(
+                    position,
+                    forward,
+                    self.other_vehicle_states,
+                    config_copy.vehicle_length,
+                    config_copy.vehicle_width,
+                )
+
+                R_inv = self._orientation_matrix(state).T
+                other_obs = self._other_vehicle_tracker.observe(
+                    self.other_vehicle_states,
+                    position,
+                    velocity,
+                    R_inv,
+                    current_zone_idx,
+                    float(state["sim_time"]),
+                    config_copy.other_vehicle_zone_range,
+                )
 
                 pc_floats = time.perf_counter_ns()
                 floats = self._build_float_inputs(
@@ -464,6 +549,7 @@ class GameInstanceManager:
                     distance_since_track_begin,
                     distance_from_start_track_to_prev_zone_transition,
                     rollout_results,
+                    other_vehicle_features=other_obs.features,
                 )
                 end_race_stats["instrumentation__grab_floats"] += time.perf_counter_ns() - pc_floats
 
@@ -493,6 +579,10 @@ class GameInstanceManager:
                     rollout_results["throttle"].append(float(state["throttle"]))
                     rollout_results["brake"].append(float(state["brake"]))
                     rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
+                    rollout_results["other_vehicles_mean_advancement"].append(other_obs.mean_advancement)
+                    rollout_results["other_vehicles_advancement_count"].append(other_obs.advancement_count)
+                    rollout_results["other_vehicles_in_range_count"].append(other_obs.in_range_count)
+                    rollout_results["overlaps_other_vehicle"].append(overlaps_other_vehicle)
                     this_rollout_is_finished = True
                     print(f"[TRUNCATION] vehicle {self.tmi_port} reached the finish")
                     break
@@ -551,6 +641,10 @@ class GameInstanceManager:
                 rollout_results["throttle"].append(float(state["throttle"]))
                 rollout_results["brake"].append(float(state["brake"]))
                 rollout_results["brake_temperature"].append(float(max(state["braketemps"])))
+                rollout_results["other_vehicles_mean_advancement"].append(other_obs.mean_advancement)
+                rollout_results["other_vehicles_advancement_count"].append(other_obs.advancement_count)
+                rollout_results["other_vehicles_in_range_count"].append(other_obs.in_range_count)
+                rollout_results["overlaps_other_vehicle"].append(overlaps_other_vehicle)
 
                 if on_state is not None:
                     on_state(
@@ -588,10 +682,10 @@ class GameInstanceManager:
                 end_race_stats["race_time"] = config_copy.cutoff_rollout_if_race_not_finished_within_duration_ms
                 end_race_stats["race_time_for_ratio"] = max(race_time_ms, 1)
 
-            if rollout_results["furthest_zone_idx"] == start_zone_idx:
-                print("vehicle did not advance, dumping rollout for debug:")
-                print(rollout_results)
-                # self.last_rollout_crashed = True
+            if rollout_results["furthest_zone_idx"] == start_zone_idx and len(set(rollout_results["actions"])) <= 1:
+                print(f"Warning: vehicle {self.tmi_port} did not advance or attempt more than 1 kind of action. discarding rollout due to possible glitched spawn")
+                # print(rollout_results)
+                self.last_rollout_crashed = True
 
             # Ensure starting-frame q-values exist even for zero-length edge cases.
             if "value_starting_frame" not in end_race_stats:
@@ -608,5 +702,8 @@ class GameInstanceManager:
             end_race_stats["q_value_0_starting_frame"] = end_race_stats.get("q_value_0_starting_frame", 0.0)
             self.last_rollout_crashed = True
             self.iface = None
+        finally:
+            if self.vehicle_states is not None:
+                self.vehicle_states.clear()
 
         return rollout_results, end_race_stats
