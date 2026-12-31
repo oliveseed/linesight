@@ -22,7 +22,10 @@ from trackmania_rl.bng_trajectory import (
     update_current_zone_idx,
 )
 from trackmania_rl.tmi_interaction.bng_interface import VehicleInterface
-from trackmania_rl.tmi_interaction.other_vehicles import build_other_vehicle_features
+from trackmania_rl.tmi_interaction.other_vehicles import (
+    build_other_vehicle_features,
+    get_other_vehicle_input_counts,
+)
 from trackmania_rl import contact_materials
 
 
@@ -156,14 +159,17 @@ class GameInstanceManager:
         R_inv = R.T  # world→car
 
         if other_vehicle_features is None:
+            other_total, other_front, other_behind = get_other_vehicle_input_counts(config_copy)
             other_vehicle_features = build_other_vehicle_features(
                 self.other_vehicle_states,
                 position,
                 velocity,
                 R_inv,
                 current_zone_idx,
-                config_copy.n_other_vehicles_in_inputs,
+                other_total,
                 config_copy.other_vehicle_zone_range,
+                n_front=other_front,
+                n_behind=other_behind,
             )
         else:
             other_vehicle_features = np.asarray(other_vehicle_features, dtype=np.float32)

@@ -20,6 +20,42 @@ MIN_OVERLAP_STATE_COLUMNS = 12
 FEATURES_PER_VEHICLE = 6
 
 
+def _resolve_slot_split(
+    n_vehicles: int,
+    n_front: int | None = None,
+    n_behind: int | None = None,
+) -> tuple[int, int]:
+    """Validate and return (front, behind) input slot counts."""
+    total = int(n_vehicles)
+    if n_front is None and n_behind is None:
+        front = total // 2
+        behind = total - front
+    elif n_front is None:
+        behind = int(n_behind)
+        front = total - behind
+    elif n_behind is None:
+        front = int(n_front)
+        behind = total - front
+    else:
+        front = int(n_front)
+        behind = int(n_behind)
+    if total < 0 or front < 0 or behind < 0 or front + behind != total:
+        raise ValueError(
+            f"invalid other-vehicle input split: total={total}, front={front}, behind={behind}; "
+            "front + behind must equal n_other_vehicles_in_inputs"
+        )
+    return front, behind
+
+
+def get_other_vehicle_input_counts(config) -> tuple[int, int, int]:
+    """Read the configured (total, front, behind) other-vehicle input counts."""
+    total = int(getattr(config, "n_other_vehicles_in_inputs", 4))
+    front = int(getattr(config, "n_other_vehicles_front_in_inputs", total // 2))
+    behind = int(getattr(config, "n_other_vehicles_behind_in_inputs", total - front))
+    front, behind = _resolve_slot_split(total, front, behind)
+    return total, front, behind
+
+
 def _planar_axes(forward_xy) -> npt.NDArray[np.float32] | None:
     """Return (forward, lateral) unit axes on the XY-plane, or None if degenerate."""
     forward_xy = np.asarray(forward_xy, dtype=np.float32)
@@ -181,15 +217,16 @@ def _features_from_entries(
     R_inv,
     own_zone_idx: int,
     n_vehicles: int,
+    n_front: int | None = None,
+    n_behind: int | None = None,
 ) -> npt.NDArray[np.float32]:
     features = np.zeros((n_vehicles, FEATURES_PER_VEHICLE), dtype=np.float32)
     if entries and n_vehicles > 0:
-        # Split the fixed input slots evenly between the nearest vehicles in
-        # front of and behind the observing car. Same-zone vehicles count as
-        # in front. Then present the selected vehicles in ascending zone order.
+        # Split the fixed input slots between the nearest vehicles in front of
+        # and behind the observing car. Same-zone vehicles count as in front.
+        # Then present the selected vehicles in ascending zone order.
+        max_front, max_behind = _resolve_slot_split(n_vehicles, n_front, n_behind)
         own_zone = int(own_zone_idx)
-        max_front = n_vehicles // 2
-        max_behind = n_vehicles - max_front
 
         def sort_key(entry):
             return abs(entry[1] - own_zone), entry[1], entry[0]
@@ -215,17 +252,30 @@ def build_other_vehicle_features(
     own_zone_idx: int,
     n_vehicles: int,
     zone_range: float,
+    n_front: int | None = None,
+    n_behind: int | None = None,
 ) -> npt.NDArray[np.float32]:
     """Build zero-padded features for in-range vehicles.
 
-    At most half of the ``n_vehicles`` slots show the nearest in-range vehicles
-    in front of the observing car, and the other half show the nearest behind.
-    Features are ordered by zone index (ascending). Each vehicle contributes
-    relative position (right, forward, up) followed by relative velocity
-    (right, forward, up), expressed in the observing car's reference frame.
+    At most ``n_front`` slots show the nearest in-range vehicles in front of
+    the observing car (same zone counts as in front), and at most ``n_behind``
+    show the nearest behind. ``n_front + n_behind`` must equal ``n_vehicles``;
+    if both are omitted the slots split evenly. Features are ordered by zone
+    index (ascending). Each vehicle contributes relative position (right,
+    forward, up) followed by relative velocity (right, forward, up), expressed
+    in the observing car's reference frame.
     """
     entries = _in_range_entries(other_states, own_zone_idx, zone_range)
-    return _features_from_entries(entries, own_position, own_velocity, R_inv, own_zone_idx, n_vehicles)
+    return _features_from_entries(
+        entries,
+        own_position,
+        own_velocity,
+        R_inv,
+        own_zone_idx,
+        n_vehicles,
+        n_front=n_front,
+        n_behind=n_behind,
+    )
 
 
 class OtherVehicleTracker:
@@ -237,8 +287,15 @@ class OtherVehicleTracker:
     ignored, so membership changes do not create fake advancement spikes.
     """
 
-    def __init__(self, n_vehicles: int, max_speed_mps: float = 200.0):
+    def __init__(
+        self,
+        n_vehicles: int,
+        max_speed_mps: float = 200.0,
+        n_front: int | None = None,
+        n_behind: int | None = None,
+    ):
         self.n_vehicles = int(n_vehicles)
+        self.n_front, self.n_behind = _resolve_slot_split(self.n_vehicles, n_front, n_behind)
         self.max_speed_mps = float(max_speed_mps)
         self._prev_own_sim_time: float | None = None
         self._prev_in_range: dict[int, tuple[int, float, float]] = {}
@@ -256,9 +313,24 @@ class OtherVehicleTracker:
         own_zone_idx: int,
         own_sim_time: float,
         zone_range: float,
+        n_front: int | None = None,
+        n_behind: int | None = None,
     ) -> OtherVehicleObservation:
         entries = _in_range_entries(other_states, own_zone_idx, zone_range)
-        features = _features_from_entries(entries, own_position, own_velocity, R_inv, own_zone_idx, self.n_vehicles)
+        if n_front is None and n_behind is None:
+            n_front, n_behind = self.n_front, self.n_behind
+        else:
+            n_front, n_behind = _resolve_slot_split(self.n_vehicles, n_front, n_behind)
+        features = _features_from_entries(
+            entries,
+            own_position,
+            own_velocity,
+            R_inv,
+            own_zone_idx,
+            self.n_vehicles,
+            n_front=n_front,
+            n_behind=n_behind,
+        )
 
         # Off-track agents remain visible in observations, but they do not
         # contribute to the relative-advancement baseline. Dropping them from

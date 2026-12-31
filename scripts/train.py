@@ -36,6 +36,7 @@ if __name__ == "__main__":
 # Actual start of train.py, after copying config.py
 # =======================================================================================================================
 
+import argparse
 import ctypes
 import os
 import random
@@ -52,6 +53,7 @@ from torch.multiprocessing import Lock
 from config_files import config_copy
 from trackmania_rl.agents.iqn import make_untrained_iqn_network
 from trackmania_rl.multiprocess.collector_process import collector_process_fn
+from trackmania_rl.multiprocess.ghost_replay import GhostReplayMetrics, ghost_replay_process_fn
 from trackmania_rl.multiprocess.learner_process import learner_process_fn
 from trackmania_rl.multiprocess.shared_vehicle_state import create_shared_vehicle_state_buffer
 from trackmania_rl.utilities import set_random_seed
@@ -84,9 +86,36 @@ def clear_tm_instances():
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)
 
+    # Optional CLI overrides for components that can also be controlled from
+    # config.py. Unknown arguments are ignored.
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--ghost-replay", dest="ghost_replay", action="store_true", default=None)
+    parser.add_argument("--no-ghost-replay", dest="ghost_replay", action="store_false")
+    parser.add_argument("--ghost-replay-n", type=int, default=None)
+    parser.add_argument("--ghost-replay-visualize", action="store_true", default=None)
+    cli_args, _ = parser.parse_known_args()
+    cli_override_lines = []
+    if cli_args.ghost_replay is not None:
+        value = bool(cli_args.ghost_replay)
+        config_copy.ghost_replay_enabled = value
+        cli_override_lines.append(f"ghost_replay_enabled = {value!r}")
+    if cli_args.ghost_replay_n is not None:
+        value = max(0, int(cli_args.ghost_replay_n))
+        config_copy.ghost_replay_n_vehicles = value
+        cli_override_lines.append(f"ghost_replay_n_vehicles = {value!r}")
+    if cli_args.ghost_replay_visualize:
+        config_copy.ghost_replay_visualize = True
+        cli_override_lines.append("ghost_replay_visualize = True")
+
     # clear_tm_instances()
 
     base_dir = Path(__file__).resolve().parents[1]
+    if cli_override_lines:
+        # Worker processes periodically reload config_copy.py, so persist CLI
+        # overrides there as well as applying them to the imported module.
+        with open(base_dir / "config_files" / "config_copy.py", "a", encoding="utf-8") as config_file:
+            config_file.write("\n# CLI overrides from scripts/train.py\n")
+            config_file.write("\n".join(cli_override_lines) + "\n")
     save_dir = base_dir / "save" / config_copy.run_name
     save_dir.mkdir(parents=True, exist_ok=True)
     tensorboard_base_dir = base_dir / "tensorboard"
@@ -110,7 +139,18 @@ if __name__ == "__main__":
     # Prepare multi process utilities
     shared_steps = mp.Value(ctypes.c_int64)
     shared_steps.value = 0
-    shared_vehicle_states = create_shared_vehicle_state_buffer(config_copy.gpu_collectors_count)
+    ghost_replay_enabled = bool(getattr(config_copy, "ghost_replay_enabled", False))
+    ghost_n = max(0, int(getattr(config_copy, "ghost_replay_n_vehicles", 6))) if ghost_replay_enabled else 0
+    ghost_replay_enabled = ghost_replay_enabled and ghost_n > 0
+    if ghost_replay_enabled:
+        ghost_input_queue = mp.Queue(
+            maxsize=max(1, int(getattr(config_copy, "ghost_replay_queue_size", 64)))
+        )
+        ghost_metrics = GhostReplayMetrics()
+    else:
+        ghost_input_queue = None
+        ghost_metrics = None
+    shared_vehicle_states = create_shared_vehicle_state_buffer(config_copy.gpu_collectors_count + ghost_n)
     rollout_queues = [mp.Queue(config_copy.max_rollout_queue_size) for _ in range(config_copy.gpu_collectors_count)]
     shared_network_lock = Lock()
     game_spawning_lock = Lock()
@@ -132,6 +172,8 @@ if __name__ == "__main__":
                 config_copy.base_tmi_port + process_number,
                 process_number,
                 shared_vehicle_states,
+                ghost_input_queue,
+                ghost_metrics,
             ),
         )
         for rollout_queue, process_number in zip(rollout_queues, range(config_copy.gpu_collectors_count))
@@ -139,10 +181,35 @@ if __name__ == "__main__":
     for collector_process in collector_processes:
         collector_process.start()
 
+    ghost_process = None
+    if ghost_replay_enabled:
+        ghost_process = mp.Process(
+            target=ghost_replay_process_fn,
+            args=(
+                ghost_input_queue,
+                shared_vehicle_states,
+                config_copy.gpu_collectors_count,
+                ghost_n,
+                ghost_metrics,
+            ),
+            daemon=True,
+        )
+        ghost_process.start()
+
     # Start learner process
     learner_process_fn(
-        rollout_queues, uncompiled_shared_network, shared_network_lock, shared_steps, base_dir, save_dir, tensorboard_base_dir
+        rollout_queues,
+        uncompiled_shared_network,
+        shared_network_lock,
+        shared_steps,
+        base_dir,
+        save_dir,
+        tensorboard_base_dir,
+        ghost_metrics,
     )  # Turn main process into learner process instead of starting a new one, this saves 1 CUDA context
 
     for collector_process in collector_processes:
         collector_process.join()
+    if ghost_process is not None:
+        ghost_process.terminate()
+        ghost_process.join(timeout=2)

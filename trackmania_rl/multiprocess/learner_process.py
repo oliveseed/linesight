@@ -44,6 +44,7 @@ def learner_process_fn(
     base_dir: Path,
     save_dir: Path,
     tensorboard_base_dir: Path,
+    ghost_metrics=None,
 ):
     layout_version = "lay_mono"
     SummaryWriter(log_dir=str(tensorboard_base_dir / layout_version)).add_custom_scalars(
@@ -332,6 +333,12 @@ def learner_process_fn(
             "tmi_protection_cutoff": end_race_stats["tmi_protection_cutoff"],
             "worker_time_in_rollout_percentage": rollout_results["worker_time_in_rollout_percentage"],
         }
+        if ghost_metrics is not None:
+            for ghost_tag, ghost_value in ghost_metrics.snapshot().items():
+                race_stats_to_write[ghost_tag] = ghost_value
+            race_stats_to_write["rollout_ignored_other_vehicles"] = (
+                1.0 if rollout_results.get("ignored_other_vehicles") else 0.0
+            )
         print("Race time ratio  ", race_stats_to_write[f"race_time_ratio_{map_name}"])
 
         if end_race_stats["is_start_at_beginning"]:

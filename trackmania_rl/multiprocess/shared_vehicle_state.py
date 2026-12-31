@@ -1,7 +1,9 @@
 """Minimal shared-memory exchange of vehicle state between collector processes.
 
 Each collector owns one fixed-size slot in a process-shared float32 buffer.
-A slot contains:
+When ghost replay is enabled the buffer has extra trailing slots (one per
+ghost vehicle) that a separate ghost process writes to, and real collectors
+read them like any other vehicle. A slot contains:
 
     [x, y, z, vx, vy, vz, zone_idx, distance_along_centerline_m, sim_time_s, off_track, forward_x, forward_y]
 
@@ -101,6 +103,14 @@ class SharedVehicleState:
     def clear(self) -> None:
         """Mark this collector's slot as unpublished (NaN)."""
         self._slots[self.slot_index] = np.nan
+
+    def read_own_full(self) -> np.ndarray:
+        """Return a snapshot of this slot's full 12-float state."""
+        return self._slots[self.slot_index].copy()
+
+    def publish_slot(self, slot_values) -> None:
+        """Write a complete already-formatted 12-float slot (used by ghosts)."""
+        self._slots[self.slot_index] = slot_values
 
     def read_all(self) -> np.ndarray:
         """Return a snapshot of every collector's world pos/vel, shape (n, 6)."""

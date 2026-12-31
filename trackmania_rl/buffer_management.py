@@ -73,6 +73,13 @@ def fill_buffer_from_rollout_with_n_steps_rule(
         vehicle_remaining_health = 1 - min(rollout_results["damages"][i], config_copy.damage_tolerance) / (config_copy.damage_tolerance)
         vehicle_on_track = float(rollout_results["wheels_off_track"][i] == 0)
         vehicle_traction = 1 - min(max(0, rollout_results["tires_skid"][i] - 10), 20) / 20
+
+        overlaps_other_vehicle = rollout_results.get("overlaps_other_vehicle")
+        if overlaps_other_vehicle is not None and overlaps_other_vehicle[i]:
+            reward_into[i] -= config_copy.vehicle_overlap_penalty
+            vehicle_not_overlap = 0.0
+        else:
+            vehicle_not_overlap = 1.0
         
         progress_reward = (
             rollout_results["meters_advanced_along_centerline"][i] - rollout_results["meters_advanced_along_centerline"][i - 1]
@@ -82,6 +89,7 @@ def fill_buffer_from_rollout_with_n_steps_rule(
             progress_reward *= vehicle_on_track             # denial of reward if any wheel touching outside of track boundary
             progress_reward *= vehicle_traction             # penalize proportionally to the skid amount exceeding 10, up to 10+20
             progress_reward *= vehicle_remaining_health     # penalize proportionally to the damage level, up to damage_tolerance
+            progress_reward *= vehicle_not_overlap          # denial of reward if vehicle overlaps any other vehicles
         reward_into[i] += progress_reward
 
         n_wheels_off_track = float(rollout_results["wheels_off_track"][i])
@@ -101,10 +109,6 @@ def fill_buffer_from_rollout_with_n_steps_rule(
 
         if n_wheels_off_track > 0:
             reward_into[i] -= config_copy.off_track_penalty * min(n_wheels_off_track, 4.0) / 4.0
-
-        overlaps_other_vehicle = rollout_results.get("overlaps_other_vehicle")
-        if overlaps_other_vehicle is not None and overlaps_other_vehicle[i]:
-            reward_into[i] -= config_copy.vehicle_overlap_penalty
 
         # Penalty for overlapping throttle and brake
         throttle = rollout_results["throttle"][i]

@@ -32,7 +32,7 @@ H_downsized = 120
 # that replay memory and per-batch transfers are spent on state features instead.
 use_vision = False
 
-run_name = "auto1_sbtrackday_radar_test4"
+run_name = "auto1_sbtrackday_radar_test6"
 centerline_path = "maps/auto1.npy"
 
 tm_engine_step_per_action = 100
@@ -40,8 +40,50 @@ ms_per_tm_engine_step = 0.5
 ms_per_action = 50 # ms_per_tm_engine_step * tm_engine_step_per_action
 n_zone_centers_in_inputs = 40
 one_every_n_zone_centers_in_inputs = 20
-n_other_vehicles_in_inputs = 4  # 2 nearest in front + 2 nearest behind
+n_other_vehicles_in_inputs = 4  # fixed total input slots; front + behind must equal this
+n_other_vehicles_front_in_inputs = 4  # nearest in-range vehicles in front/same zone
+n_other_vehicles_behind_in_inputs = 0  # nearest in-range vehicles behind; must sum to 4 with front
+assert n_other_vehicles_front_in_inputs + n_other_vehicles_behind_in_inputs == n_other_vehicles_in_inputs
 other_vehicle_zone_range = 200  # in-zone range around the observing vehicle (~100 m with 0.5 m VCP spacing)
+
+# ==============================================
+#   GHOST REPLAY (optional feature)
+# ==============================================
+# When enabled, each collector has a configurable chance per rollout to run a
+# vehicle-ignoring ("blind") rollout: the agent observes no other vehicles and
+# receives no other-vehicle overlap / relative-advancement rewards. Qualifying
+# blind rollouts that started at a random zone are saved into a ghost buffer. A
+# single optional ghost process
+# samples uniformly from that buffer and replays trajectories into extra shared
+# vehicle-state slots, which real collectors see as normal traffic.
+# Ghost advancement is clocked by a dummy BeamNG vehicle running
+# beamng/linesightGhostVehicle.lua, which connects to ghost_replay_port and
+# sends one tick per 100 physics ticks (50 ms of simulation time). No wall-clock
+# playback loop is used, so pauses/slow motion stay aligned with collectors.
+# Can also be toggled at launch with scripts/train.py --ghost-replay /
+# --no-ghost-replay, --ghost-replay-n N, and --ghost-replay-visualize.
+ghost_replay_enabled = True
+ghost_replay_n_vehicles = 24
+ghost_replay_port = 8488  # dedicated TCP port for the dummy ghost-vehicle ticker
+ghost_replay_source_probability = 0.25  # chance any rollout is blind / solo
+ghost_replay_buffer_min_rollouts = 48  # threshold before ghost sampling starts
+ghost_replay_buffer_max_rollouts = 256
+ghost_replay_queue_size = 64  # max rollouts queued between collectors and ghost process
+ghost_replay_control_timeout_s = 2.0  # clear ghost slots if the dummy ticker stops ticking
+# Filters deciding whether a blind, random-zone rollout qualifies as a ghost
+# trajectory. The first ghost_replay_skip_initial_s seconds are discarded before
+# replay; the remaining trajectory must still satisfy the minimum 10 s / 200
+# steps filter.
+ghost_replay_skip_initial_s = 2.0  # discard this much of the start of each ghost rollout
+ghost_replay_min_steps = 300  # 15 s at 50 ms per action (after the skipped prefix)
+ghost_replay_min_duration_s = 15.0
+ghost_replay_max_off_track_fraction = 0.5
+ghost_replay_min_mean_speed_mps = 0.0
+# Optional debug visualization: ghost positions are sent back over the dummy
+# vehicle connection; linesightGhostVehicle.lua queues them to the minimal
+# linesightGhostDraw.lua GE extension, which draws spheres in onPreRender.
+ghost_replay_visualize = True
+
 n_zone_centers_extrapolate_after_end_of_map = 1000
 n_zone_centers_extrapolate_before_start_of_map = 20
 n_prev_actions_in_inputs = 4
@@ -105,7 +147,7 @@ vehicle_width = 1.95
 vehicle_length = 4.35
 # Constant penalty subtracted per step while the vehicle's rectangle overlaps
 # any other agent's rectangle.
-vehicle_overlap_penalty = 0.1
+vehicle_overlap_penalty = 0.05
 damage_tolerance = 100
 crashed_penalty = -1
 brake_throttle_overlap_penalty = 0.01
@@ -120,10 +162,11 @@ brake_temp_max = 500  # brake surface temperature at which the penalty saturates
 #   [angular velocity (3), velocity (3), world-up in car frame (3)]
 #   [n_zone_centers_in_inputs x 3 upcoming centerline points, in car frame]
 #   [finish distance, distance to centerline]
-#   [n_other_vehicles_in_inputs x 6 in-range other vehicles: nearest half in
-#    front and nearest half behind, sorted by zone index: relative position
-#    (right, forward, up) then relative velocity (right, forward, up) in the
-#    observing car's frame; missing slots are zero]
+#   [n_other_vehicles_in_inputs x 6 in-range other vehicles: nearest
+#    n_other_vehicles_front_in_inputs in front and nearest
+#    n_other_vehicles_behind_in_inputs behind, sorted by zone index: relative
+#    position (right, forward, up) then relative velocity (right, forward, up)
+#    in the observing car's frame; missing slots are zero]
 n_prev_action_flags_in_inputs = 5  # increase_throttle, increase_brake, left, right, center
 n_other_vehicle_features_per_vehicle = 6  # relative position xyz + relative velocity xyz
 n_features_other_vehicles = n_other_vehicles_in_inputs * n_other_vehicle_features_per_vehicle

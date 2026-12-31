@@ -14,6 +14,7 @@ from torch import multiprocessing as mp
 from config_files import config_copy
 from trackmania_rl import utilities
 from trackmania_rl.agents import iqn as iqn
+from trackmania_rl.multiprocess.ghost_replay import submit_ghost_trajectory
 from trackmania_rl.multiprocess.shared_vehicle_state import SharedVehicleState
 from trackmania_rl.utilities import set_random_seed
 
@@ -29,6 +30,8 @@ def collector_process_fn(
     tmi_port: int,
     process_number: int,
     shared_vehicle_states=None,
+    ghost_input_queue=None,
+    ghost_metrics=None,
 ):
     from trackmania_rl.map_loader import analyze_map_cycle, load_next_map_zone_centers
     from trackmania_rl.bng_trajectory import get_vcp_centers_from_file
@@ -127,13 +130,35 @@ def collector_process_fn(
 
         update_network()
 
+        ignore_other_vehicles = False
+        if (
+            ghost_input_queue is not None
+            and bool(getattr(config_copy, "ghost_replay_enabled", False))
+        ):
+            chance = float(getattr(config_copy, "ghost_replay_source_probability", 0.0))
+            if chance > 0.0 and np.random.rand() < chance:
+                ignore_other_vehicles = True
+                if ghost_metrics is not None:
+                    ghost_metrics.increment("blind_source_rollouts_started")
+
         rollout_start_time = time.perf_counter()
         rollout_results, end_race_stats = tmi.rollout(
             exploration_policy=inferer.get_exploration_action,
             # map_path=map_path,
             zone_centers=zone_centers,
             update_network=update_network,
+            ignore_other_vehicles=ignore_other_vehicles,
+            record_ghost_trajectory=ignore_other_vehicles and ghost_input_queue is not None,
         )
+        rollout_results["ignored_other_vehicles"] = bool(ignore_other_vehicles)
+        if ignore_other_vehicles and ghost_input_queue is not None:
+            submit_ghost_trajectory(
+                ghost_input_queue,
+                ghost_metrics,
+                tmi.last_ghost_trajectory,
+                crashed=bool(tmi.last_rollout_crashed or end_race_stats.get("tmi_protection_cutoff", False)),
+                started_at_random_zone=bool(end_race_stats.get("is_start_at_random_zone", False)),
+            )
         rollout_end_time = time.perf_counter()
         rollout_duration = rollout_end_time - rollout_start_time
         rollout_results["worker_time_in_rollout_percentage"] = rollout_duration / (time.perf_counter() - time_since_last_queue_push)
